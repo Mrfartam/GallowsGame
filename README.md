@@ -53,6 +53,17 @@ Requirements: Docker Engine 20.10.4 or newer and the Docker Compose V2 plugin. T
 
 4. The API listens inside the container on port 8080. By default Compose binds it to `127.0.0.1:8080` on the VPS. Put Nginx/Caddy or another TLS reverse proxy in front of it. To bind another host address, set `API_BIND_ADDRESS` in `.env`; do not expose plain HTTP publicly.
 
+
+If the API image is updated (for example, to add a missing native runtime library), rebuild it without cache and recreate only the API container:
+
+```bash
+docker compose build --no-cache --pull api
+docker compose up -d --force-recreate api
+docker compose logs -f --tail=100 api
+```
+
+Do not run `docker compose down -v` during an application update: it removes the named database and Kafka volumes.
+
 The API applies EF Core migrations during startup and creates the initial administrator if `ADMIN_LOGIN` and the admin password secret are configured and no account with that normalized name exists. An existing account is never overwritten or silently promoted; choose an unused `ADMIN_LOGIN` on first deployment. The initial admin is created only once; changing `admin_password.txt` later does not reset an existing database account. Change account data through the application or directly in the database as appropriate.
 
 Before applying this version to an existing database, check for values that would prevent the new unique indexes from being created:
@@ -135,7 +146,7 @@ All `/api/admin/*` routes require a current, unbanned account with role `Admin`.
 
 | Method | Route | Purpose |
 |---|---|---|
-| POST | `/api/admin/words` | Import CSV as multipart field `file`; CSV header must be `Word` |
+| POST | `/api/admin/words` | Import CSV as multipart field `file`; CSV header must be exactly `Word`, with one column and one word/phrase per non-empty row (UTF-8, max 10 MiB) |
 | GET | `/api/admin/users?page=1` | Users, fixed page size 10 |
 | GET | `/api/admin/users/{userId}` | User details and created/guest room lists |
 | GET | `/api/admin/rooms?page=1` | Rooms, fixed page size 10 |
@@ -151,3 +162,22 @@ Role is independent from ban state. Existing JWTs are checked against the databa
 For local `dotnet run`, provide `JwtSettings:Secret` (at least 32 UTF-8 bytes) through .NET User Secrets or environment variables, plus a working PostgreSQL connection string. Kafka settings are in `appsettings.json`; if Kafka is not running locally, the API can still start, but the outbox publisher will retry and log delivery failures.
 
 OpenAPI is mapped at `/openapi/v1.json` in Development. `/` serves the frontend from `wwwroot` (`index.html`, `styles.css`, and `app.js`). The on-screen keyboard uses the active keyboard layout through the browser Keyboard API when available; otherwise it defaults to the browser UI locale and can be switched manually. Physical key input uses the actual `KeyboardEvent.key` produced by the system layout.
+
+
+## Dictionary management in the admin UI
+
+Open **Модерация → Словарь** and select a `.csv` file. The file must be UTF-8 and contain exactly one column. The first row must be the header `Word`; each following non-empty row contains one word or title. Example:
+
+```csv
+Word
+NARUTO
+ONE PIECE
+"RE:ZERO"
+ДОКТОР СТОУН
+```
+
+CSV fields containing commas or quotes must use standard CSV quoting. Newlines/control characters inside a word are not allowed by the word validation rules. The file size limit is 10 MiB. Imported words are normalized to invariant uppercase. Existing words and duplicates in the same file are skipped; import appends to the dictionary and does not delete existing entries. The API response contains `readCount`, `addedCount` and `skippedCount`.
+
+## Deleting rooms and their custom words
+
+Deleting a room also removes its room sessions and, within the same PostgreSQL transaction, removes its custom `Word` row when no other room, game session or daily challenge references that word. Daily dictionary words (`IsCustomWord = false`) are never removed by room deletion. The API returns `wordDeleted` so the UI can report whether custom-word cleanup completed. An old unlinked session referencing the same word prevents deletion, because the legacy session cannot always be attributed to a specific room safely. No database migration is required for this cleanup; the foreign keys remain `Restrict` to protect shared dictionary/daily-challenge words.

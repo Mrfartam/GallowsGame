@@ -16,7 +16,7 @@ public interface IGallowsGameService
     Task<RoomDetailsDTO> GetRoomDetailsAsync(int userId, Guid roomId);
     Task<List<RoomListItemDTO>> GetMyRoomsAsync(int userId);
     Task<List<CreatedRoomListItemDTO>> GetCreatedRoomsAsync(int userId);
-    Task RemoveRoomAsync(int userId, Guid roomId);
+    Task<bool> RemoveRoomAsync(int userId, Guid roomId);
 
     Task<List<RoomDeletionNoticeDTO>> GetUnreadRoomDeletionNoticesAsync(int userId);
     Task AcknowledgeRoomDeletionNoticeAsync(int userId, Guid noticeId);

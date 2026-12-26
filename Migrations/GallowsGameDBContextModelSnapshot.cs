@@ -87,6 +87,15 @@ namespace GallowsGame.Migrations
                 b.ToTable("Rooms");
             });
 
+            modelBuilder.Entity("RoomUser", b =>
+            {
+                b.Property<Guid>("GuestRoomsId").HasColumnType("uuid");
+                b.Property<int>("GuestsId").HasColumnType("integer");
+                b.HasKey("GuestRoomsId", "GuestsId");
+                b.HasIndex("GuestsId");
+                b.ToTable("RoomUser");
+            });
+
             modelBuilder.Entity("GallowsGame.Models.RoomDeletionNotice", b =>
             {
                 b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
@@ -160,28 +169,16 @@ namespace GallowsGame.Migrations
                 b.Navigation("Creator");
                 b.Navigation("Word");
 
-                b.HasMany("GallowsGame.Models.User", "Guests")
-                    .WithMany("GuestRooms")
-                    .UsingEntity<System.Collections.Generic.Dictionary<string, object>>(
-                        "RoomUser",
-                        r => r.HasOne("GallowsGame.Models.User", null)
-                            .WithMany()
-                            .HasForeignKey("GuestsId")
-                            .OnDelete(DeleteBehavior.Cascade)
-                            .IsRequired(),
-                        l => l.HasOne("GallowsGame.Models.Room", null)
-                            .WithMany()
-                            .HasForeignKey("GuestRoomsId")
-                            .OnDelete(DeleteBehavior.Cascade)
-                            .IsRequired(),
-                        j =>
-                        {
-                            j.HasKey("GuestRoomsId", "GuestsId");
-                            j.HasIndex("GuestsId");
-                            j.ToTable("RoomUser");
-                        });
+            });
 
-                b.Navigation("Guests");
+            modelBuilder.Entity("RoomUser", b =>
+            {
+                b.HasOne("GallowsGame.Models.Room", null)
+                    .WithMany().HasForeignKey("GuestRoomsId")
+                    .OnDelete(DeleteBehavior.Cascade).IsRequired();
+                b.HasOne("GallowsGame.Models.User", null)
+                    .WithMany().HasForeignKey("GuestsId")
+                    .OnDelete(DeleteBehavior.Cascade).IsRequired();
             });
 
             modelBuilder.Entity("GallowsGame.Models.RoomDeletionNotice", b =>
@@ -196,7 +193,6 @@ namespace GallowsGame.Migrations
             modelBuilder.Entity("GallowsGame.Models.User", b =>
             {
                 b.Navigation("CreatedRooms");
-                b.Navigation("GuestRooms");
             });
 #pragma warning restore 612, 618
         }

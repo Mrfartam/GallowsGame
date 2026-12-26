@@ -665,8 +665,9 @@
     const yes = await confirmAction('Удалить комнату?', 'Комната и все гостевые сессии будут удалены. Участники получат уведомление. Это действие нельзя отменить.', 'Удалить', true);
     if (!yes) return;
     try {
-      await api(`/game/rooms/${roomId}`, { method:'DELETE' });
-      toast('Комната удалена.'); history.replaceState({}, '', '/'); renderRooms();
+      const result = await api(`/game/rooms/${roomId}`, { method:'DELETE' });
+      toast(result?.wordDeleted ? 'Комната и её пользовательское слово удалены.' : 'Комната удалена; слово сохранено из-за других ссылок.');
+      history.replaceState({}, '', '/'); renderRooms();
     } catch (error) { if (!error.isBanned) toast(error.message); }
   }
 
@@ -736,14 +737,136 @@
     setRootUrl();
     stopRoomPolling();
     state.view = 'admin'; state.adminKind = kind; state.adminPage = page; renderNav();
-    app.innerHTML = `<section class="paper panel"><div class="paper-content"><div class="section-head"><div><h1>Модерация</h1><p class="muted">Просмотр пользователей и созданных комнат.</p></div><div class="row"><button class="paper-btn ${kind==='users'?'primary':''}" id="adminUsersTab">Пользователи</button><button class="paper-btn ${kind==='rooms'?'primary':''}" id="adminRoomsTab">Комнаты</button></div></div><div id="adminRows"><p class="muted">Загружаем…</p></div></div></section>`;
+    app.innerHTML = `<section class="paper panel"><div class="paper-content">
+      <div class="section-head"><div><h1>Модерация</h1><p class="muted">Пользователи, комнаты и словарь игры.</p></div>
+        <div class="row admin-tabs">
+          <button class="paper-btn ${kind==='users'?'primary':''}" id="adminUsersTab">Пользователи</button>
+          <button class="paper-btn ${kind==='rooms'?'primary':''}" id="adminRoomsTab">Комнаты</button>
+          <button class="paper-btn ${kind==='dictionary'?'primary':''}" id="adminDictionaryTab">Словарь</button>
+        </div>
+      </div>
+      <div id="adminRows"><p class="muted">Загружаем…</p></div>
+    </div></section>`;
     document.getElementById('adminUsersTab').addEventListener('click', () => showAdminList('users', 1));
     document.getElementById('adminRoomsTab').addEventListener('click', () => showAdminList('rooms', 1));
+    document.getElementById('adminDictionaryTab').addEventListener('click', () => showAdminList('dictionary', 1));
+
+    if (kind === 'dictionary') {
+      renderAdminDictionary();
+      return;
+    }
+
     try {
       const result = await api(`/admin/${kind}?page=${page}`);
       state.adminList = result;
       renderAdminRows();
     } catch (error) { if (!error.isBanned) showErrorPage(error.message, () => showAdminList(kind, page)); }
+  }
+
+  function renderAdminDictionary() {
+    const host = document.getElementById('adminRows');
+    if (!host) return;
+    host.innerHTML = `
+      <section class="dictionary-panel">
+        <div class="alert-note">
+          <strong>Формат файла</strong>
+          <ul class="csv-help-list">
+            <li>Файл должен иметь расширение <code>.csv</code> и кодировку UTF-8.</li>
+            <li>Первая строка — единственный заголовок <code>Word</code>.</li>
+            <li>Каждая следующая непустая строка содержит одно слово или название целиком; в нём должна быть хотя бы одна русская или английская буква.</li>
+            <li>Для запятых и кавычек внутри названия используйте стандартное CSV-кавычкование. Управляющие символы и переносы строк в самом слове не допускаются.</li>
+            <li>Максимальный размер файла — 10 МБ. Регистр будет приведён к верхнему.</li>
+          </ul>
+        </div>
+        <div class="csv-example">
+          <div class="guest-title"><strong>Пример содержимого</strong><button class="link-btn" type="button" id="downloadCsvTemplate">Скачать пример CSV</button></div>
+          <pre>Word
+NARUTO
+ONE PIECE
+"RE:ZERO"
+ДОКТОР СТОУН</pre>
+        </div>
+        <form id="dictionaryImportForm" class="dictionary-form">
+          <div class="field">
+            <label for="dictionaryCsvFile">CSV-файл со словами</label>
+            <input id="dictionaryCsvFile" name="file" type="file" accept=".csv,text/csv" required>
+            <span class="muted small" id="dictionaryFileInfo">Файл ещё не выбран.</span>
+          </div>
+          <div class="row">
+            <button class="paper-btn primary" id="dictionaryImportButton" type="submit" disabled>Загрузить в словарь</button>
+          </div>
+          <div id="dictionaryImportResult" class="upload-result" role="status" aria-live="polite" hidden></div>
+        </form>
+        <p class="muted small">Уже существующие слова и дубликаты внутри файла повторно не добавляются. Импорт дополняет словарь и не удаляет имеющиеся записи.</p>
+      </section>`;
+
+    const fileInput = document.getElementById('dictionaryCsvFile');
+    const fileInfo = document.getElementById('dictionaryFileInfo');
+    const importButton = document.getElementById('dictionaryImportButton');
+    const resultBox = document.getElementById('dictionaryImportResult');
+
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files?.[0] || null;
+      if (!file) {
+        fileInfo.textContent = 'Файл ещё не выбран.';
+        importButton.disabled = true;
+        return;
+      }
+      const isCsv = file.name.toLowerCase().endsWith('.csv');
+      const isWithinLimit = file.size <= 10 * 1024 * 1024;
+      fileInfo.textContent = `${file.name} · ${(file.size / 1024).toFixed(1)} КБ`;
+      importButton.disabled = !isCsv || !isWithinLimit || file.size === 0;
+      if (!isCsv) fileInfo.textContent += ' — выберите файл с расширением .csv.';
+      else if (!isWithinLimit) fileInfo.textContent += ' — превышен лимит 10 МБ.';
+      else if (file.size === 0) fileInfo.textContent += ' — файл пуст.';
+      resultBox.hidden = true;
+    });
+
+    document.getElementById('downloadCsvTemplate').addEventListener('click', () => {
+      const content = '\uFEFFWord\r\nNARUTO\r\nONE PIECE\r\n"RE:ZERO"\r\nДОКТОР СТОУН\r\n';
+      const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'gallows-words-template.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    document.getElementById('dictionaryImportForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      const file = fileInput.files?.[0];
+      if (!file || importButton.disabled) return;
+
+      const formData = new FormData();
+      formData.append('file', file, file.name);
+      importButton.disabled = true;
+      importButton.textContent = 'Импортируем…';
+      resultBox.hidden = true;
+      try {
+        const result = await api('/admin/words', { method: 'POST', body: formData });
+        const read = Number(result.readCount || 0);
+        const added = Number(result.addedCount || 0);
+        const skipped = Number(result.skippedCount ?? Math.max(0, read - added));
+        resultBox.className = 'upload-result success';
+        resultBox.textContent = `Импорт завершён. Прочитано строк: ${read}. Добавлено новых слов: ${added}. Пропущено повторов: ${skipped}.`;
+        resultBox.hidden = false;
+        fileInput.value = '';
+        fileInfo.textContent = 'Файл ещё не выбран.';
+        toast(`В словарь добавлено слов: ${added}.`);
+      } catch (error) {
+        if (!error.isBanned) {
+          resultBox.className = 'upload-result error';
+          resultBox.textContent = error.message || 'Не удалось импортировать CSV.';
+          resultBox.hidden = false;
+        }
+      } finally {
+        importButton.textContent = 'Загрузить в словарь';
+        importButton.disabled = !fileInput.files?.length;
+      }
+    });
   }
 
   function renderAdminRows() {
@@ -854,9 +977,13 @@
     document.getElementById('creatorLink').addEventListener('click', () => openAdminUser(room.creator.id, true, () => openAdminRoom(room.roomId, false)));
     document.querySelectorAll('[data-admin-guest]').forEach(b => b.addEventListener('click', () => openAdminUser(Number(b.dataset.adminGuest), true, () => openAdminRoom(room.roomId, false))));
     document.getElementById('adminDeleteRoom').addEventListener('click', async () => {
-      const yes = await confirmAction('Удалить комнату?', `Удалить «${room.displayWord}»? Все сессии будут удалены, а участникам придут уведомления.`, 'Удалить', true);
+      const yes = await confirmAction('Удалить комнату?', `Удалить «${room.displayWord}»? Комнатные сессии и принадлежащее ей пользовательское слово будут удалены, если на слово не ссылаются другие записи. Участники получат уведомления.`, 'Удалить', true);
       if (!yes) return;
-      try { await api(`/admin/rooms/${room.roomId}`, { method:'DELETE' }); toast('Комната удалена.'); goAdminBack(); }
+      try {
+        const result = await api(`/admin/rooms/${room.roomId}`, { method:'DELETE' });
+        toast(result?.wordDeleted ? 'Комната и её слово удалены.' : 'Комната удалена; слово оставлено из-за других ссылок.');
+        goAdminBack();
+      }
       catch (error) { if (!error.isBanned) toast(error.message); }
     });
   }

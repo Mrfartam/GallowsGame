@@ -410,7 +410,7 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             r.Id, r.Word.ToUpperInvariant(), r.GuestCount, r.CreatedAtUtc)).ToList();
     }
 
-    public async Task RemoveRoomAsync(int userId, Guid roomId)
+    public async Task<bool> RemoveRoomAsync(int userId, Guid roomId)
     {
         var actor = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId)
             ?? throw new NotFoundException("Пользователь не найден.");
@@ -424,15 +424,11 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
         if (room.CreatorId != userId && !isAdmin)
             throw new ForbiddenException("Удалить комнату может только её создатель или администратор.");
 
+        await using var transaction = await db.Database.BeginTransactionAsync();
+
         var roomSessions = await db.GameSessions.Where(s => s.RoomId == roomId).ToListAsync();
         foreach (var session in roomSessions)
             AddSessionTombstoneToOutbox(session);
-
-        var wordCanBeDeleted = room.Word.IsCustomWord
-            && !await db.Rooms.AnyAsync(r => r.Id != roomId && r.WordId == room.WordId)
-            && !await db.GameSessions.AnyAsync(s =>
-                s.WordId == room.WordId && (s.RoomId == null || s.RoomId != roomId))
-            && !await db.Challenges.AnyAsync(c => c.WordId == room.WordId);
 
         var recipients = room.Guests.Select(g => g.Id).ToHashSet();
         recipients.UnionWith(roomSessions.Select(s => s.UserId));
@@ -454,15 +450,30 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             });
         }
 
-        // Explicitly remove sessions so their Word FK no longer prevents custom-word cleanup.
+        // First remove room-owned sessions and the room itself. Keeping this in one
+        // transaction lets us safely remove its custom word after all FK references vanish.
         db.GameSessions.RemoveRange(roomSessions);
         db.Rooms.Remove(room);
-        if (wordCanBeDeleted)
-            db.Words.Remove(room.Word);
-
-        // The room delete also removes its RoomUser join rows. Notices and Kafka tombstones
-        // are saved in the same PostgreSQL transaction as the deletion.
         await db.SaveChangesAsync();
+
+        // Dictionary words are never removed. A room's custom word is deleted only when
+        // no other room, game session (including legacy unlinked sessions), or daily
+        // challenge still references it.
+        var wordId = room.WordId;
+        var wordDeleted = room.Word.IsCustomWord
+            && !await db.Rooms.AnyAsync(r => r.WordId == wordId)
+            && !await db.GameSessions.AnyAsync(s => s.WordId == wordId)
+            && !await db.Challenges.AnyAsync(c => c.WordId == wordId);
+
+        if (wordDeleted)
+        {
+            db.Words.Remove(room.Word);
+            await db.SaveChangesAsync();
+        }
+
+        // Notices, tombstones, room/session deletion and custom-word cleanup commit atomically.
+        await transaction.CommitAsync();
+        return wordDeleted;
     }
 
     public async Task<List<RoomDeletionNoticeDTO>> GetUnreadRoomDeletionNoticesAsync(int userId)

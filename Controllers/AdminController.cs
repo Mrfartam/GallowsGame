@@ -17,16 +17,27 @@ namespace GallowsGame.Controllers;
 public class AdminController(IAdminService adminService, IGallowsGameService gameService) : ControllerBase
 {
     [HttpPost("words")]
+    [Consumes("multipart/form-data")]
     [RequestSizeLimit(10_485_760)]
-    public async Task<IActionResult> AddWords([FromForm] IFormFile file)
+    [RequestFormLimits(MultipartBodyLengthLimit = 10_485_760)]
+    public async Task<IActionResult> AddWords([FromForm] IFormFile? file)
     {
+        const long maxFileSize = 10_485_760;
         if (file is null || file.Length == 0)
-            return BadRequest("CSV-файл не выбран или пуст.");
+            throw new RequestValidationException("CSV-файл не выбран или пуст.");
+
+        if (file.Length > maxFileSize)
+            throw new RequestValidationException("Размер CSV-файла не должен превышать 10 МБ.");
+
+        if (!string.Equals(Path.GetExtension(file.FileName), ".csv", StringComparison.OrdinalIgnoreCase))
+            throw new RequestValidationException("Нужно загрузить файл с расширением .csv.");
 
         var records = new List<WordDTO>();
         var configuration = new CsvConfiguration(CultureInfo.InvariantCulture)
         {
-            BadDataFound = null,
+            HasHeaderRecord = true,
+            TrimOptions = TrimOptions.Trim,
+            DetectColumnCountChanges = true,
             HeaderValidated = null,
             MissingFieldFound = null
         };
@@ -36,16 +47,38 @@ public class AdminController(IAdminService adminService, IGallowsGameService gam
             using var stream = file.OpenReadStream();
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             using var csv = new CsvReader(reader, configuration);
-            await foreach (var record in csv.GetRecordsAsync<WordDTO>())
-                records.Add(record);
+
+            if (!await csv.ReadAsync())
+                throw new RequestValidationException("CSV не содержит заголовок. Первая строка должна быть: Word");
+
+            csv.ReadHeader();
+            var headers = csv.HeaderRecord ?? Array.Empty<string>();
+            if (headers.Length != 1 || !string.Equals(headers[0].Trim(), "Word", StringComparison.Ordinal))
+                throw new RequestValidationException("Неверный формат CSV. Нужен ровно один столбец с заголовком Word.");
+
+            while (await csv.ReadAsync())
+            {
+                var word = csv.GetField(0);
+                if (!string.IsNullOrWhiteSpace(word))
+                    records.Add(new WordDTO(word.Trim()));
+            }
         }
         catch (CsvHelperException)
         {
-            throw new RequestValidationException("Не удалось разобрать CSV. Проверьте заголовок Word и содержимое файла.");
+            throw new RequestValidationException("Не удалось разобрать CSV. Используйте UTF-8 и проверьте кавычки/разделители.");
         }
 
+        if (records.Count == 0)
+            throw new RequestValidationException("В CSV нет слов для импорта. Добавьте строки после заголовка Word.");
+
         var addedCount = await adminService.AddNewWordsToDBAsync(records.Select(r => r.Word));
-        return Ok(new { Message = "Импорт слов завершён.", AddedCount = addedCount, ReadCount = records.Count });
+        return Ok(new
+        {
+            Message = "Импорт слов завершён.",
+            ReadCount = records.Count,
+            AddedCount = addedCount,
+            SkippedCount = records.Count - addedCount
+        });
     }
 
     [HttpPut("users/{userId:int}/role")]
@@ -89,8 +122,14 @@ public class AdminController(IAdminService adminService, IGallowsGameService gam
     [HttpDelete("rooms/{roomId:guid}")]
     public async Task<IActionResult> DeleteRoom(Guid roomId)
     {
-        await gameService.RemoveRoomAsync(GetCurrentUserId(), roomId);
-        return Ok(new { Message = "Комната удалена. Участники получат уведомление." });
+        var wordDeleted = await gameService.RemoveRoomAsync(GetCurrentUserId(), roomId);
+        return Ok(new
+        {
+            Message = wordDeleted
+                ? "Комната и принадлежащее ей пользовательское слово удалены. Участники получат уведомление."
+                : "Комната удалена. Слово оставлено, поскольку на него ещё ссылаются другие записи. Участники получат уведомление.",
+            WordDeleted = wordDeleted
+        });
     }
 
     private int GetCurrentUserId()

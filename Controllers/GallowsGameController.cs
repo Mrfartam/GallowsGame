@@ -72,8 +72,14 @@ public class GallowsGameController(IGallowsGameService service) : ControllerBase
     [HttpDelete("rooms/{roomId:guid}")]
     public async Task<IActionResult> RemoveRoom(Guid roomId)
     {
-        await service.RemoveRoomAsync(GetCurrentUserId(), roomId);
-        return Ok(new { Message = "Комната удалена." });
+        var wordDeleted = await service.RemoveRoomAsync(GetCurrentUserId(), roomId);
+        return Ok(new
+        {
+            Message = wordDeleted
+                ? "Комната и её пользовательское слово удалены."
+                : "Комната удалена. Слово сохранено, поскольку на него ещё есть ссылки.",
+            WordDeleted = wordDeleted
+        });
     }
 
     [HttpGet("room-deletion-notices")]
