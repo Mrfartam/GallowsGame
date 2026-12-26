@@ -1,0 +1,908 @@
+(() => {
+  'use strict';
+
+  const API = '/api';
+  const TOKEN_KEY = 'gallows.accessToken';
+  const app = document.getElementById('app');
+  const nav = document.getElementById('mainNav');
+  const headerRight = document.getElementById('headerRight');
+  const modalRoot = document.getElementById('modalRoot');
+  const toastRoot = document.getElementById('toastRoot');
+
+  const state = {
+    token: localStorage.getItem(TOKEN_KEY),
+    user: null,
+    view: 'daily',
+    dailySession: null,
+    dailyStats: null,
+    room: null,
+    roomId: null,
+    notices: [],
+    noticeTimer: null,
+    roomTimer: null,
+    expiryTimer: null,
+    busy: false,
+    keyboardLayout: (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en',
+    navStack: [],
+    adminPage: 1,
+    adminKind: 'users',
+    adminList: null,
+    pendingRoomId: new URLSearchParams(location.search).get('roomId')
+  };
+
+  const EN_ROWS = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+  const RU_ROWS = ['ЙЦУКЕНГШЩЗХЪ', 'ФЫВАПРОЛДЖЭ', 'ЯЧСМИТЬБЮ'];
+
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function decodeJwt(token) {
+    try {
+      const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(Array.from(atob(payload), ch => '%' + ch.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
+    } catch { return null; }
+  }
+
+  function setRootUrl() {
+    if (location.pathname !== '/' || location.search) history.replaceState({}, '', '/');
+  }
+
+  async function detectKeyboardLayout() {
+    if (isTouchDevice() || !navigator.keyboard?.getLayoutMap) return;
+    try {
+      const map = await navigator.keyboard.getLayoutMap();
+      const q = (map.get('KeyQ') || '').toLocaleLowerCase('ru-RU');
+      const a = (map.get('KeyA') || '').toLocaleLowerCase('ru-RU');
+      if (q === 'й' || a === 'ф') state.keyboardLayout = 'ru';
+      else if (q === 'q' || q) state.keyboardLayout = 'en';
+    } catch { /* The browser may not expose keyboard layout information. */ }
+  }
+
+  function tokenExpired(token) {
+    const payload = decodeJwt(token || '');
+    return !payload || !payload.exp || payload.exp * 1000 <= Date.now() + 5000;
+  }
+
+  function clearToken() {
+    if (state.expiryTimer) clearTimeout(state.expiryTimer);
+    state.expiryTimer = null;
+    state.token = null;
+    state.user = null;
+    localStorage.removeItem(TOKEN_KEY);
+    stopNoticePolling();
+    stopRoomPolling();
+  }
+
+  function setToken(token) {
+    state.token = token;
+    localStorage.setItem(TOKEN_KEY, token);
+    scheduleTokenExpiry(token);
+  }
+
+  function scheduleTokenExpiry(token) {
+    if (state.expiryTimer) clearTimeout(state.expiryTimer);
+    const payload = decodeJwt(token);
+    if (!payload?.exp) return;
+    const delay = Math.max(0, Math.min(2147483000, payload.exp * 1000 - Date.now()));
+    state.expiryTimer = setTimeout(() => {
+      if (state.token !== token) return;
+      // Large token lifetimes may exceed the maximum browser timer delay.
+      // Re-arm the timer instead of logging the user out prematurely.
+      if (payload.exp * 1000 > Date.now() + 250) {
+        scheduleTokenExpiry(token);
+        return;
+      }
+      if (state.view === 'room' && state.roomId) state.pendingRoomId = state.roomId;
+      clearToken();
+      renderAuth('Срок действия авторизации истёк. Войдите снова.');
+    }, delay);
+  }
+
+  async function api(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (state.token) headers.set('Authorization', `Bearer ${state.token}`);
+    if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type'))
+      headers.set('Content-Type', 'application/json');
+
+    let response;
+    try {
+      response = await fetch(`${API}${path}`, { ...options, headers });
+    } catch {
+      throw new Error('Не удалось связаться с сервером. Проверьте подключение и попробуйте ещё раз.');
+    }
+
+    if (response.status === 204) return null;
+    const contentType = response.headers.get('content-type') || '';
+    let data = null;
+    if (contentType.includes('json')) {
+      try { data = await response.json(); } catch { data = null; }
+    } else {
+      try { data = await response.text(); } catch { data = null; }
+    }
+
+    if (!response.ok) {
+      const detail = data?.detail || data?.reason || data?.message || data?.title || (typeof data === 'string' ? data : '') || `Ошибка ${response.status}`;
+      const error = new Error(detail);
+      error.status = response.status;
+      error.data = data;
+      if (response.status === 403 && (data?.isBanned || data?.reason || /заблокирован/i.test(detail))) {
+        error.isBanned = true;
+        clearToken();
+        renderBanned(data?.reason || data?.detail || detail);
+      } else if (response.status === 401 && state.token) {
+        if (state.view === 'room' && state.roomId) state.pendingRoomId = state.roomId;
+        clearToken();
+        renderAuth('Срок действия авторизации истёк. Войдите снова.');
+      }
+      throw error;
+    }
+    return data;
+  }
+
+  function toast(message) {
+    const node = document.createElement('div');
+    node.className = 'toast';
+    node.textContent = message;
+    toastRoot.appendChild(node);
+    setTimeout(() => node.remove(), 3600);
+  }
+
+  function openModal(title, content, actions = []) {
+    return new Promise(resolve => {
+      modalRoot.innerHTML = `
+        <div class="modal-backdrop" role="presentation">
+          <section class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+            <div class="modal-inner">
+              <div class="section-head"><h2>${esc(title)}</h2><button class="icon-btn" type="button" data-modal-close aria-label="Закрыть">×</button></div>
+              <div class="modal-content">${content}</div>
+              <div class="modal-actions">${actions.map((a,i)=>`<button class="paper-btn ${a.className || ''}" type="button" data-modal-action="${i}">${esc(a.label)}</button>`).join('')}</div>
+            </div>
+          </section>
+        </div>`;
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        modalRoot.innerHTML = '';
+        resolve(value);
+      };
+      modalRoot.querySelector('[data-modal-close]')?.addEventListener('click', () => finish(null));
+      modalRoot.querySelector('.modal-backdrop')?.addEventListener('click', e => {
+        if (e.target.classList.contains('modal-backdrop')) finish(null);
+      });
+      modalRoot.querySelectorAll('[data-modal-action]').forEach(button => {
+        button.addEventListener('click', () => {
+          const index = Number(button.dataset.modalAction);
+          const action = actions[index]?.value;
+          const result = typeof action === 'function' ? action() : action;
+          if (result && typeof result.then === 'function') {
+            button.disabled = true;
+            result.then(value => { if (value !== undefined) finish(value); })
+              .catch(error => { button.disabled = false; toast(error?.message || 'Не удалось выполнить действие.'); });
+          } else if (result !== undefined) {
+            finish(result);
+          }
+        });
+      });
+      (modalRoot.querySelector('.modal-content input, .modal-content textarea') || modalRoot.querySelector('[data-modal-close]'))?.focus();
+    });
+  }
+
+  async function confirmAction(title, message, confirmLabel = 'Подтвердить', danger = false) {
+    const result = await openModal(title, `<p>${esc(message)}</p>`, [
+      { label: 'Отмена', value: false },
+      { label: confirmLabel, value: true, className: danger ? 'danger' : 'primary' }
+    ]);
+    return result === true;
+  }
+
+  function renderAuth(message = '') {
+    clearToken();
+    state.view = 'auth';
+    nav.hidden = true;
+    headerRight.innerHTML = '';
+    app.innerHTML = `
+      <section class="paper auth-paper">
+        <div class="paper-content">
+          <div class="center"><div class="brand-mark" style="margin:0 auto 12px">В</div><h1>Время играть</h1><p class="muted">Угадай слово, пока висельник не появился целиком.</p></div>
+          <div class="auth-tabs">
+            <button type="button" class="link-btn" id="loginTab">Войти</button>
+            <button type="button" class="link-btn" id="registerTab">Регистрация</button>
+          </div>
+          <div id="authMessage">${message ? `<p class="form-error">${esc(message)}</p>` : ''}</div>
+          <form id="authForm">
+            <div class="field"><label for="authName">Имя пользователя</label><input id="authName" name="name" autocomplete="username" minlength="1" required></div>
+            <div class="field"><label for="authPassword">Пароль</label><input id="authPassword" name="password" type="password" autocomplete="current-password" minlength="8" required></div>
+            <div class="center" style="margin-top:20px"><button class="paper-btn primary" type="submit" id="authSubmit">Войти</button></div>
+          </form>
+          <p class="small muted center" style="margin:20px 0 0">При регистрации потребуется пароль от 8 символов.</p>
+        </div>
+      </section>`;
+
+    let mode = 'login';
+    const form = document.getElementById('authForm');
+    const submit = document.getElementById('authSubmit');
+    const setMode = next => {
+      mode = next;
+      submit.textContent = mode === 'login' ? 'Войти' : 'Создать аккаунт';
+      document.getElementById('authPassword').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+      document.getElementById('authMessage').innerHTML = '';
+    };
+    document.getElementById('loginTab').addEventListener('click', () => setMode('login'));
+    document.getElementById('registerTab').addEventListener('click', () => setMode('register'));
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const name = form.elements.name.value.trim();
+      const password = form.elements.password.value;
+      submit.disabled = true;
+      try {
+        if (mode === 'register') {
+          await api('/auth/register', { method: 'POST', body: JSON.stringify({ name, password }) });
+          toast('Аккаунт создан. Выполняем вход…');
+        }
+        const result = await api('/auth/login', { method: 'POST', body: JSON.stringify({ name, password }) });
+        setToken(result.token);
+        state.user = result.user;
+        await afterAuthentication();
+      } catch (error) {
+        if (error.status === 403 && !error.isBanned) {
+          clearToken();
+          renderBanned(error.data?.reason || error.message || 'Аккаунт заблокирован.');
+        } else if (state.view === 'auth') {
+          document.getElementById('authMessage').innerHTML = `<p class="form-error">${esc(error.message)}</p>`;
+        }
+      } finally { submit.disabled = false; }
+    });
+  }
+
+  function renderBanned(reason) {
+    clearToken();
+    state.view = 'banned';
+    nav.hidden = true;
+    headerRight.innerHTML = '';
+    app.innerHTML = `
+      <section class="paper ban-paper"><div class="paper-content">
+        <div class="ban-symbol">!</div><h1>Аккаунт заблокирован</h1>
+        <p>Доступ к игре для этой учётной записи ограничен администрацией.</p>
+        <div class="alert-note"><strong>Причина:</strong><br>${esc(reason || 'Причина не указана.')}</div>
+        <p class="muted small" style="margin-top:18px">Если вы считаете блокировку ошибочной, свяжитесь с администрацией проекта.</p>
+        <button class="paper-btn" id="backToLogin">Вернуться ко входу</button>
+      </div></section>`;
+    document.getElementById('backToLogin').addEventListener('click', () => renderAuth());
+  }
+
+  async function afterAuthentication() {
+    if (!state.user && state.token) state.user = await api('/auth/me');
+    nav.hidden = false;
+    await detectKeyboardLayout();
+    renderHeader();
+    startNoticePolling();
+    if (state.pendingRoomId) {
+      const id = state.pendingRoomId;
+      state.pendingRoomId = null;
+      history.replaceState({}, '', '/');
+      try { await openRoom(id, false); }
+      catch (error) {
+        // api() may already have switched to the blocked-account or login screen.
+        // Do not replace that screen with the home page after a failed invite request.
+        if (error.isBanned || state.view === 'banned' || state.view === 'auth') return;
+        renderHome();
+      }
+    } else {
+      await renderHome();
+    }
+    await loadNotices(false);
+  }
+
+  function renderHeader() {
+    const username = state.user?.name || 'Игрок';
+    headerRight.innerHTML = `
+      <span class="muted">${esc(username)}</span>
+      <button class="icon-btn" id="notificationsButton" title="Уведомления" aria-label="Уведомления">✉<span class="badge-count" id="noticeCount" hidden>0</span></button>
+      <button class="paper-btn" id="logoutButton">Выйти</button>`;
+    document.getElementById('logoutButton').addEventListener('click', () => {
+      history.replaceState({}, '', '/');
+      clearToken(); state.navStack = []; state.room = null; renderAuth('Вы вышли из аккаунта.');
+    });
+    document.getElementById('notificationsButton').addEventListener('click', () => showNotifications());
+    renderNav();
+  }
+
+  function renderNav() {
+    if (!state.user) { nav.hidden = true; return; }
+    nav.hidden = false;
+    const items = [
+      ['daily','Ежедневное'], ['rooms','Комнаты'], ['notifications','Уведомления']
+    ];
+    if (state.user.role === 'Admin') items.push(['admin','Модерация']);
+    nav.innerHTML = items.map(([id,label]) => `<button class="nav-btn ${state.view === id ? 'active' : ''}" data-view="${id}">${label}${id==='notifications' && state.notices.length ? ` · ${state.notices.length}` : ''}</button>`).join('');
+    nav.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
+      state.navStack = [];
+      if (button.dataset.view === 'notifications') showNotificationsPage();
+      else if (button.dataset.view === 'admin') showAdminList('users', 1);
+      else if (button.dataset.view === 'rooms') renderRooms();
+      else renderDaily();
+    }));
+  }
+
+  function renderHome() { return renderDaily(); }
+
+  async function renderDaily() {
+    stopRoomPolling();
+    setRootUrl();
+    state.view = 'daily'; state.room = null; renderNav();
+    app.innerHTML = `<section class="paper panel center"><div class="paper-content"><h1>Ежедневное задание</h1><p class="muted">Получаем сегодняшнее слово…</p></div></section>`;
+    try {
+      const result = await api('/game/daily/session', { method: 'POST' });
+      state.dailySession = result.session;
+      state.dailyStats = result.stats;
+      renderDailyGame();
+    } catch (error) { if (!error.isBanned) showErrorPage(error.message, () => renderDaily()); }
+  }
+
+  function statusLabel(status) {
+    if (status === 'Win') return 'Победа';
+    if (status === 'Fail') return 'Поражение';
+    return 'Игра продолжается';
+  }
+
+  function statusClass(status) { return status === 'Win' ? 'win' : status === 'Fail' ? 'fail' : ''; }
+
+  function hangmanSvg(mistakes) {
+    const n = Math.max(0, Math.min(6, Number(mistakes) || 0));
+    const lines = [`<path class="ink-line" d="M65 220 L65 24 M35 220 L110 220"/>`];
+    if (n >= 1) lines.push(`<path class="ink-line" d="M65 24 L300 24 M65 52 L105 24 M300 24 L300 58"/><path class="ink-line" d="M289 58 C289 44 311 44 311 58 C311 70 300 73 300 84"/>`);
+    if (n >= 2 && n < 6) lines.push(`<path class="ink-line" d="M255 218 L300 218 L300 203 L280 203 L280 190"/><path class="ink-line" d="M280 203 L265 203 L265 218"/>`);
+    if (n >= 3) lines.push(`<ellipse class="ink-line" cx="300" cy="143" rx="13" ry="24"/><path class="ink-line" d="M300 164 L276 192 M300 164 L324 192"/>`);
+    if (n >= 4) lines.push(`<path class="ink-line" d="M300 132 L272 151 M300 132 L328 151"/>`);
+    if (n >= 5) {
+      lines.push(`<circle class="ink-line" cx="300" cy="98" r="18"/>`);
+      if (n < 6) lines.push(`<path class="face-line" d="M291 101 Q294 97 297 101 M303 101 Q306 97 309 101 M292 108 Q300 118 308 108"/>`);
+    }
+    if (n >= 6) {
+      lines.push(`<path class="face-line" d="M291 95 L297 101 M297 95 L291 101 M303 95 L309 101 M309 95 L303 101 M292 114 Q300 106 308 114"/>`);
+    }
+    return `<svg class="hangman-svg" viewBox="0 0 390 245" role="img" aria-label="Виселица: ${n} ошибок">${lines.join('')}</svg>`;
+  }
+
+  function gameMarkup(session, heading, stats, context) {
+    const wrong = (session?.wrongLetters || '').split('').filter(Boolean);
+    const display = session?.displayWord || '';
+    const complete = session?.status && session.status !== 'Play';
+    const stage = session?.mistakesCount || 0;
+    const dailyStats = stats ? `
+      <div class="stats-strip">
+        <span>Участников: <strong>${Number(stats.numberOfParticipants || 0)}</strong></span>
+        <span>Завершили: <strong>${Number(stats.completedCount || 0)}</strong></span>
+        <span>Побед: <strong>${Number(stats.winRate || 0).toLocaleString('ru-RU')}%</strong></span>
+      </div>` : '';
+    const result = complete ? `<div class="game-result">${session.status === 'Win' ? '✓ Слово отгадано!' : '✕ Попытки закончились.'}</div>` : '';
+    const rows = state.keyboardLayout === 'ru' ? RU_ROWS : EN_ROWS;
+    const guessed = new Set((session?.guessedLetters || '').toUpperCase().split(''));
+    const wrongSet = new Set(wrong.map(x => x.toUpperCase()));
+    const renderKey = letter => {
+      const used = guessed.has(letter);
+      const className = used ? (wrongSet.has(letter) ? 'wrong' : 'correct') : '';
+      return `<button type="button" class="key ${className}" data-letter="${letter}" ${used || complete || state.busy ? 'disabled' : ''}>${letter}</button>`;
+    };
+    const specialKey = state.keyboardLayout === 'ru' ? `<div class="key-row special-key-row">${renderKey('Ё')}</div>` : '';
+    const keyboard = specialKey + rows.map(row => `<div class="key-row">${Array.from(row).map(renderKey).join('')}</div>`).join('');
+
+    return `
+      <section class="paper game-paper">
+        <div class="paper-content">
+          <div class="game-top">
+            <h2>${esc(heading)}</h2>
+            <div class="row"><span class="status ${statusClass(session?.status)}">${esc(statusLabel(session?.status || 'Play'))}</span>
+              <button class="paper-btn" type="button" id="layoutSwitch">${state.keyboardLayout === 'ru' ? 'РУС' : 'ENG'} ⇄</button></div>
+          </div>
+          <div class="wrong-area"><span class="wrong-label">Ошибки:</span>${wrong.length ? wrong.map(x => `<span class="wrong-letter">${esc(x)}</span>`).join('') : '<span class="muted">пока нет</span>'}</div>
+          <div class="hangman-wrap">${hangmanSvg(stage)}</div>
+          <div class="stats-strip"><span>Ошибки: <strong>${stage} / ${session?.maxMistakes ?? 6}</strong></span><span>Угадано букв: <strong>${guessed.size}</strong></span></div>
+          ${result}
+          <div class="word-display" aria-label="Загаданное слово">${esc(display)}</div>
+          ${dailyStats}
+          ${complete ? '' : `<div class="keyboard ${state.keyboardLayout === 'ru' ? 'ru-keyboard' : ''}" aria-label="Виртуальная клавиатура">${keyboard}</div><p class="keyboard-hint">${isTouchDevice() ? 'На сенсорном экране используйте кнопки ниже.' : 'Можно нажимать кнопки или вводить буквы с физической клавиатуры.'} Раскладка переключается кнопкой ${state.keyboardLayout === 'ru' ? 'РУС' : 'ENG'}.</p>`}
+          
+        </div>
+      </section>`;
+  }
+
+  function isTouchDevice() { return matchMedia('(pointer:coarse)').matches && !matchMedia('(any-pointer:fine)').matches; }
+
+  function renderDailyGame() {
+    state.view = 'daily'; renderNav();
+    if (!state.dailySession) return;
+    app.innerHTML = gameMarkup(state.dailySession, 'Ежедневное задание', state.dailyStats, 'daily');
+    wireGameControls('daily');
+  }
+
+  function wireGameControls(context) {
+    document.getElementById('layoutSwitch')?.addEventListener('click', () => {
+      state.keyboardLayout = state.keyboardLayout === 'ru' ? 'en' : 'ru';
+      if (context === 'daily') renderDailyGame(); else renderRoomGame();
+    });
+    document.querySelectorAll('[data-letter]').forEach(button => button.addEventListener('click', () => submitGuess(button.dataset.letter, context)));
+    document.getElementById('backToRooms')?.addEventListener('click', renderRooms);
+  }
+
+  async function submitGuess(letter, context) {
+    if (state.busy) return;
+    const session = context === 'daily' ? state.dailySession : state.room?.session;
+    if (!session || session.status !== 'Play') return;
+    state.busy = true;
+    document.querySelectorAll('[data-letter]').forEach(b => b.disabled = true);
+    try {
+      const result = await api(`/game/sessions/${encodeURIComponent(session.sessionId)}/guesses`, {
+        method: 'POST', body: JSON.stringify({ letter })
+      });
+      state.busy = false;
+      if (context === 'daily' && state.view !== 'daily') return;
+      if (context === 'room' && (state.view !== 'room' || state.room?.session?.sessionId !== session.sessionId)) return;
+      if (context === 'daily') {
+        state.dailySession = result.session;
+        if (result.dailyStats) state.dailyStats = result.dailyStats;
+        renderDailyGame();
+      } else {
+        state.room.session = result.session;
+        state.room.displayWord = result.session.displayWord;
+        renderRoomGame();
+      }
+    } catch (error) {
+      state.busy = false;
+      if (context === 'daily' && state.view !== 'daily') return;
+      if (context === 'room' && (state.view !== 'room' || state.room?.session?.sessionId !== session.sessionId)) return;
+      if (!error.isBanned) toast(error.message);
+      if (context === 'daily') renderDailyGame(); else renderRoomGame();
+    } finally { state.busy = false; }
+  }
+
+  function renderRooms() {
+    setRootUrl();
+    stopRoomPolling();
+    state.view = 'rooms'; state.room = null; renderNav();
+    app.innerHTML = `
+      <div class="stack">
+        <section class="paper panel"><div class="paper-content">
+          <div class="section-head"><div><h1>Мои комнаты</h1><p class="muted">Созданные вами комнаты и комнаты, где вы играете гостем.</p></div><button class="paper-btn primary" id="createRoomButton">＋ Создать комнату</button></div>
+          <div class="two-col">
+            <section><div class="section-head"><h2>Я создатель</h2><button class="rules-btn link-btn" id="roomRules"><span>!</span> правила</button></div><div id="createdRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
+            <section><h2>Я гость</h2><div id="guestRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
+          </div>
+        </div></section>
+      </div>`;
+    document.getElementById('createRoomButton').addEventListener('click', createRoomFlow);
+    document.getElementById('roomRules').addEventListener('click', showRoomRules);
+    loadRoomLists();
+  }
+
+  async function loadRoomLists() {
+    try {
+      const [created, guest] = await Promise.all([api('/game/rooms/created'), api('/game/rooms')]);
+      if (state.view !== 'rooms') return;
+      const createdHost = document.getElementById('createdRooms');
+      const guestHost = document.getElementById('guestRooms');
+      createdHost.innerHTML = created.length ? created.map(room => `
+        <article class="paper room-card" data-open-room="${room.roomId}"><div class="paper-content">
+          <div class="room-word">${esc(room.displayWord)}</div><div class="room-meta"><span>Гостей: ${room.guestCount}</span><span>${formatDate(room.createdAtUtc)}</span></div>
+          <div class="row" style="margin-top:10px"><button class="link-btn" data-copy-room="${room.roomId}">Скопировать приглашение</button><span class="muted small">Открыть комнату →</span></div>
+        </div></article>`).join('') : '<div class="empty">Вы пока не создали ни одной комнаты.</div>';
+      guestHost.innerHTML = guest.length ? guest.map(room => `
+        <article class="paper room-card" data-open-room="${room.roomId}"><div class="paper-content">
+          <div class="room-word">${esc(room.displayWord)}</div><div class="room-meta"><span class="status ${statusClass(room.status)}">${esc(statusLabel(room.status || 'Play'))}</span><span>Ошибок: ${room.mistakesCount ?? 0}/${room.maxMistakes ?? 6}</span></div>
+          <div class="room-meta"><span>Введено: ${esc(room.guessedLetters || '—')}</span><span>Ошибки: <span class="wrong-inline">${esc(room.wrongLetters || '—')}</span></span></div>
+          <div class="room-meta">Нажмите, чтобы продолжить →</div>
+        </div></article>`).join('') : '<div class="empty">Вы пока не присоединились ни к одной комнате.</div>';
+      document.querySelectorAll('[data-open-room]').forEach(card => card.addEventListener('click', e => {
+        if (e.target.closest('[data-copy-room]')) return;
+        openRoom(card.dataset.openRoom);
+      }));
+      document.querySelectorAll('[data-copy-room]').forEach(button => button.addEventListener('click', e => {
+        e.stopPropagation(); copyInvite(button.dataset.copyRoom);
+      }));
+    } catch (error) { if (!error.isBanned) toast(error.message); }
+  }
+
+  async function copyInvite(roomId) {
+    const url = `${location.origin}/room/${roomId}`;
+    try { await navigator.clipboard.writeText(url); toast('Ссылка-приглашение скопирована.'); }
+    catch {
+      await openModal('Ссылка на комнату', `<p>Выделите ссылку и скопируйте её вручную:</p><div class="copy-row"><input id="inviteCopyInput" readonly value="${esc(url)}"></div>`, [{ label:'Закрыть', value:true }]);
+    }
+  }
+
+  function showRoomRules() {
+    openModal('Правила создания комнат', `
+      <p>Комнаты предназначены для дружеской игры. Создавая комнату, вы соглашаетесь соблюдать правила:</p>
+      <ol>
+        <li>Не используйте оскорбления, травлю, угрозы и унизительные выражения.</li>
+        <li>Не добавляйте персональные данные, пароли, адреса и другую конфиденциальную информацию.</li>
+        <li>Не вводите бессмысленный набор символов, случайные буквы или текст, не предназначенный для игры.</li>
+        <li>Не используйте рекламные сообщения, спам, ссылки на вредоносные ресурсы и призывы к противоправным действиям.</li>
+        <li>Не обходите ограничения и не пытайтесь мешать работе сервиса.</li>
+      </ol>
+      <p class="alert-note">Комната, нарушающая правила, может быть удалена модератором без предварительного согласования.</p>`, [{ label:'Понятно', value:true, className:'primary' }]);
+  }
+
+  async function createRoomFlow() {
+    const inputHtml = `<p>Введите загаданное слово или фразу. Ограничения на длину нет. Цифры, пробелы и знаки препинания будут открыты сразу.</p>
+      <div class="field"><label for="newRoomWord">Слово или фраза</label><textarea id="newRoomWord" spellcheck="true" placeholder="Например: Путешествие в бесконечность" required></textarea></div>`;
+    const entered = await openModal('Новая комната', inputHtml, [
+      { label:'Отмена', value:null },
+      { label:'Далее', value:() => document.getElementById('newRoomWord')?.value ?? '' , className:'primary' }
+    ]);
+    if (entered === null || typeof entered !== 'string') return;
+    const word = entered;
+    if (!word.trim()) { toast('Введите слово или фразу.'); return; }
+    if (!/[A-Za-zА-Яа-яЁё]/u.test(word)) { toast('В слове должна быть хотя бы одна русская или английская буква.'); return; }
+    if (/[\u0000-\u001F\u007F]/.test(word)) { toast('Уберите управляющие символы.'); return; }
+
+    const confirmContent = `<p><strong>Проверьте написание перед созданием комнаты.</strong> После подтверждения слово увидят гости, а исправить его будет нельзя — потребуется удалить комнату и создать новую.</p>
+      <div class="alert-note" style="font:600 25px var(--hand); color:var(--ink); overflow-wrap:anywhere">${esc(word)}</div>
+      <p class="muted small">Проверка орфографии зависит от браузера. Перечитайте слово, включая регистр, пробелы и знаки препинания.</p>`;
+    const confirmed = await openModal('Проверка слова', confirmContent, [
+      { label:'Исправить', value:false },
+      { label:'Подтвердить слово', value:true, className:'primary' }
+    ]);
+    if (!confirmed) { createRoomFlowWithWord(word); return; }
+    try {
+      const result = await api('/game/rooms', { method:'POST', body:JSON.stringify({ word }) });
+      await showCreatedRoom(result);
+      await renderRooms();
+    } catch (error) { if (!error.isBanned) toast(error.message); }
+  }
+
+  async function createRoomFlowWithWord(previousWord) {
+    const corrected = await openModal('Исправление слова', `<div class="field"><label for="correctedWord">Отредактируйте слово</label><textarea id="correctedWord" spellcheck="true">${esc(previousWord)}</textarea></div>`, [
+      { label:'Отмена', value:null },
+      { label:'Продолжить проверку', value:() => document.getElementById('correctedWord')?.value ?? '', className:'primary' }
+    ]);
+    if (typeof corrected === 'string' && corrected.trim()) {
+      const again = await openModal('Подтвердить исправленное слово', `<p>Проверьте ещё раз. Комната будет создана именно с этим текстом:</p><div class="alert-note" style="font:600 25px var(--hand); color:var(--ink); overflow-wrap:anywhere">${esc(corrected)}</div>`, [
+        { label:'Исправить ещё', value:false }, { label:'Создать комнату', value:true, className:'primary' }
+      ]);
+      if (!again) { createRoomFlowWithWord(corrected); return; }
+      if (again) {
+        try {
+          const result = await api('/game/rooms', { method:'POST', body:JSON.stringify({ word:corrected }) });
+          await showCreatedRoom(result); renderRooms();
+        } catch (error) { if (!error.isBanned) toast(error.message); }
+      }
+    }
+  }
+
+  async function showCreatedRoom(result) {
+    const url = `${location.origin}/room/${result.roomId}`;
+    await openModal('Комната создана!', `<p>Теперь отправьте приглашение друзьям. Вы будете наблюдать за их попытками, а сами слово угадывать не сможете.</p>
+      <div class="alert-note"><strong>${esc(result.word)}</strong></div>
+      <div class="field"><label>Ссылка для гостей</label><input id="createdInviteUrl" readonly value="${esc(url)}"></div>`, [
+        { label:'Скопировать ссылку', value:async () => { try { await navigator.clipboard.writeText(url); toast('Ссылка скопирована.'); return true; } catch { toast('Не удалось скопировать автоматически. Скопируйте ссылку из поля выше.'); return undefined; } }, className:'primary' },
+        { label:'Готово', value:true }
+      ]);
+  }
+
+  async function openRoom(roomId, updateUrl = true) {
+    try {
+      // GET is intentionally the invite-opening operation: creators observe; guests join/resume.
+      const result = await api(`/game/rooms/${encodeURIComponent(roomId)}`);
+      state.room = result;
+      state.roomId = roomId;
+      if (updateUrl) history.replaceState({}, '', `/room/${roomId}`);
+      renderRoomGame();
+    } catch (error) {
+      if (!error.isBanned) {
+        toast(error.message);
+        if (updateUrl) history.replaceState({}, '', '/');
+      }
+      throw error;
+    }
+  }
+
+  function renderRoomGame() {
+    state.view = 'room'; renderNav();
+    const room = state.room;
+    if (!room) return renderRooms();
+    if (room.isCreator) {
+      startRoomPolling(room.roomId);
+      const guests = room.guests || [];
+      app.innerHTML = `
+        <section class="paper panel"><div class="paper-content">
+          <div class="section-head"><div><p class="muted small">Вы создатель комнаты</p><h1>${esc(room.displayWord)}</h1><p class="muted">Вы наблюдаете за гостями. Ваша игровая сессия не создаётся.</p></div><span class="status">Гостей: ${room.guestCount}</span></div>
+          <div class="row"><button class="paper-btn" id="copyCurrentInvite">Скопировать приглашение</button><button class="paper-btn" id="backRooms">К моим комнатам</button><button class="paper-btn danger" id="deleteOwnRoom">Удалить комнату</button></div>
+          <hr class="dashed"><h2>Прогресс гостей</h2>
+          <div class="guest-list">${guests.length ? guests.map(renderGuestCard).join('') : '<div class="empty">Пока никто не присоединился. Отправьте друзьям ссылку-приглашение.</div>'}</div>
+        </div></section>`;
+      document.getElementById('copyCurrentInvite').addEventListener('click', () => copyInvite(room.roomId));
+      document.getElementById('backRooms').addEventListener('click', () => { history.replaceState({}, '', '/'); renderRooms(); });
+      document.getElementById('deleteOwnRoom').addEventListener('click', () => deleteOwnRoom(room.roomId));
+    } else {
+      stopRoomPolling();
+      app.innerHTML = gameMarkup(room.session, 'Комната', null, 'room');
+      const top = document.querySelector('.game-top');
+      if (top) top.insertAdjacentHTML('beforeend', `<button class="paper-btn" id="backRooms">Мои комнаты</button>`);
+      document.getElementById('backRooms')?.addEventListener('click', () => { history.replaceState({}, '', '/'); renderRooms(); });
+      wireGameControls('room');
+    }
+  }
+
+  function renderGuestCard(guest) {
+    const s = guest.session;
+    return `<article class="guest-card">
+      <div class="guest-title"><strong class="hand" style="font-size:23px">${esc(guest.name)}</strong><span class="status ${statusClass(s?.status)}">${esc(s ? statusLabel(s.status) : 'Не начал')}</span></div>
+      ${s ? `<div class="room-word" style="font-size:22px;margin-top:8px">${esc(s.displayWord)}</div>
+        <div class="room-meta"><span>Ошибок: ${s.mistakesCount}/${s.maxMistakes}</span><span>Угадано: ${esc(s.guessedLetters || '—')}</span><span>Ошибки: ${esc(s.wrongLetters || '—')}</span></div>` : '<p class="muted small">Сессия ещё не создана.</p>'}
+    </article>`;
+  }
+
+  function startRoomPolling(roomId) {
+    if (state.roomTimer) return;
+    state.roomTimer = setInterval(async () => {
+      if (state.view !== 'room' || !state.room?.isCreator || state.roomId !== roomId || document.hidden) return;
+      try {
+        const latest = await api(`/game/rooms/${encodeURIComponent(roomId)}`);
+        if (state.view === 'room' && state.roomId === roomId && latest.isCreator) {
+          state.room = latest;
+          renderRoomGame();
+        }
+      } catch (error) {
+        if (!error.isBanned && error.status === 404) {
+          stopRoomPolling();
+          toast('Комната была удалена. Проверьте уведомления.');
+          history.replaceState({}, '', '/');
+          renderRooms();
+        }
+      }
+    }, 8000);
+  }
+
+  function stopRoomPolling() {
+    if (state.roomTimer) clearInterval(state.roomTimer);
+    state.roomTimer = null;
+  }
+
+  async function deleteOwnRoom(roomId) {
+    const yes = await confirmAction('Удалить комнату?', 'Комната и все гостевые сессии будут удалены. Участники получат уведомление. Это действие нельзя отменить.', 'Удалить', true);
+    if (!yes) return;
+    try {
+      await api(`/game/rooms/${roomId}`, { method:'DELETE' });
+      toast('Комната удалена.'); history.replaceState({}, '', '/'); renderRooms();
+    } catch (error) { if (!error.isBanned) toast(error.message); }
+  }
+
+  function showNotificationsPage() {
+    setRootUrl();
+    stopRoomPolling();
+    state.view = 'notifications'; renderNav();
+    app.innerHTML = `<section class="paper panel"><div class="paper-content"><div class="section-head"><div><h1>Уведомления</h1><p class="muted">Сообщения о комнатах, удалённых создателем или модератором.</p></div><button class="paper-btn" id="refreshNotices">Обновить</button></div><div id="noticeList"><p class="muted">Загружаем…</p></div></div></section>`;
+    document.getElementById('refreshNotices').addEventListener('click', () => loadNotices(true));
+    loadNotices(true);
+  }
+
+  async function loadNotices(showToast = false) {
+    if (!state.token) return;
+    try {
+      state.notices = await api('/game/room-deletion-notices');
+      const count = document.getElementById('noticeCount');
+      if (count) { count.textContent = state.notices.length; count.hidden = !state.notices.length; }
+      const navButton = nav.querySelector('[data-view="notifications"]');
+      if (navButton) navButton.textContent = `Уведомления${state.notices.length ? ` · ${state.notices.length}` : ''}`;
+      if (state.view === 'notifications') renderNoticeList();
+      if (showToast && state.notices.length) toast(`Непрочитанных уведомлений: ${state.notices.length}`);
+    } catch (error) { if (!error.isBanned && error.status !== 401) console.warn(error); }
+  }
+
+  function renderNoticeList() {
+    const host = document.getElementById('noticeList');
+    if (!host) return;
+    host.innerHTML = state.notices.length ? `<div class="stack">${state.notices.map(n => `
+      <article class="paper list-card"><div class="paper-content"><div class="room-word">${esc(n.word)}</div>
+        <p>Комната <code>${esc(n.roomId)}</code> была удалена ${n.deletedByAdmin ? 'модератором' : 'создателем'}.</p>
+        <div class="room-meta">${formatDate(n.deletedAtUtc)}</div>
+        <div class="row" style="margin-top:10px"><button class="paper-btn" data-ack-notice="${n.id}">Отметить прочитанным</button></div>
+      </div></article>`).join('')}</div>` : '<div class="empty">Новых уведомлений нет.</div>';
+    host.querySelectorAll('[data-ack-notice]').forEach(button => button.addEventListener('click', async () => {
+      try { await api(`/game/room-deletion-notices/${button.dataset.ackNotice}/acknowledge`, { method:'POST' }); await loadNotices(false); }
+      catch (error) { if (!error.isBanned) toast(error.message); }
+    }));
+  }
+
+  async function showNotifications() {
+    if (state.view !== 'notifications') { showNotificationsPage(); return; }
+    const content = state.notices.length ? state.notices.map(n => `<p><strong>${esc(n.word)}</strong> — комната ${esc(n.roomId)} удалена ${n.deletedByAdmin ? 'модератором' : 'создателем'}.</p>`).join('') : '<p>Новых уведомлений нет.</p>';
+    await openModal('Уведомления', content, [{ label:'Открыть список', value:true, className:'primary' }]);
+    showNotificationsPage();
+  }
+
+  function startNoticePolling() {
+    stopNoticePolling();
+    state.noticeTimer = setInterval(() => { if (!document.hidden && state.token) loadNotices(false); }, 20000);
+  }
+  function stopNoticePolling() { if (state.noticeTimer) clearInterval(state.noticeTimer); state.noticeTimer = null; }
+
+  function formatDate(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', year:'numeric' });
+  }
+
+  function showErrorPage(message, retry) {
+    app.innerHTML = `<section class="paper panel center"><div class="paper-content"><h1>Не удалось загрузить данные</h1><p>${esc(message)}</p><button class="paper-btn primary" id="retryButton">Повторить</button></div></section>`;
+    document.getElementById('retryButton').addEventListener('click', retry);
+  }
+
+  async function showAdminList(kind = 'users', page = 1) {
+    if (state.user?.role !== 'Admin') return renderHome();
+    setRootUrl();
+    stopRoomPolling();
+    state.view = 'admin'; state.adminKind = kind; state.adminPage = page; renderNav();
+    app.innerHTML = `<section class="paper panel"><div class="paper-content"><div class="section-head"><div><h1>Модерация</h1><p class="muted">Просмотр пользователей и созданных комнат.</p></div><div class="row"><button class="paper-btn ${kind==='users'?'primary':''}" id="adminUsersTab">Пользователи</button><button class="paper-btn ${kind==='rooms'?'primary':''}" id="adminRoomsTab">Комнаты</button></div></div><div id="adminRows"><p class="muted">Загружаем…</p></div></div></section>`;
+    document.getElementById('adminUsersTab').addEventListener('click', () => showAdminList('users', 1));
+    document.getElementById('adminRoomsTab').addEventListener('click', () => showAdminList('rooms', 1));
+    try {
+      const result = await api(`/admin/${kind}?page=${page}`);
+      state.adminList = result;
+      renderAdminRows();
+    } catch (error) { if (!error.isBanned) showErrorPage(error.message, () => showAdminList(kind, page)); }
+  }
+
+  function renderAdminRows() {
+    const data = state.adminList;
+    const host = document.getElementById('adminRows');
+    if (!data || !host) return;
+    if (state.adminKind === 'users') {
+      host.innerHTML = data.items.length ? `<div class="stack">${data.items.map(u => `
+        <article class="paper list-card" data-admin-user="${u.id}"><div class="paper-content"><div class="guest-title"><strong class="room-word">${esc(u.name)}</strong><span class="status ${u.isBanned?'fail':''}">${u.isBanned?'Заблокирован':esc(u.role)}</span></div><div class="room-meta"><span>ID: ${u.id}</span><span>Стрик: ${u.dayOfStreak}</span><span>Вход: ${formatDate(u.lastEntry)}</span></div></div></article>`).join('')}</div>` : '<div class="empty">Пользователей нет.</div>';
+      host.querySelectorAll('[data-admin-user]').forEach(card => card.addEventListener('click', () => openAdminUser(Number(card.dataset.adminUser))));
+    } else {
+      host.innerHTML = data.items.length ? `<div class="stack">${data.items.map(r => `
+        <article class="paper list-card" data-admin-room="${r.id}"><div class="paper-content"><div class="room-word">${esc(r.word)}</div><div class="room-meta"><span>Создатель: ${esc(r.creator.name)}</span><span>Гостей: ${r.guestCount}</span><span>${formatDate(r.createdAtUtc)}</span></div></div></article>`).join('')}</div>` : '<div class="empty">Комнат нет.</div>';
+      host.querySelectorAll('[data-admin-room]').forEach(card => card.addEventListener('click', () => openAdminRoom(card.dataset.adminRoom)));
+    }
+    host.insertAdjacentHTML('beforeend', `<div class="pagination"><button class="paper-btn" id="prevPage" ${data.page<=1?'disabled':''}>← Назад</button><span>Страница ${data.page} из ${Math.max(1,data.totalPages)} · записей: ${data.totalCount}</span><button class="paper-btn" id="nextPage" ${data.page>=data.totalPages?'disabled':''}>Вперёд →</button></div>`);
+    document.getElementById('prevPage')?.addEventListener('click', () => showAdminList(state.adminKind, Math.max(1,data.page-1)));
+    document.getElementById('nextPage')?.addEventListener('click', () => showAdminList(state.adminKind, Math.min(data.totalPages,data.page+1)));
+  }
+
+  function pushAdminView(back) { state.navStack.push(back); }
+  function goAdminBack() {
+    const previous = state.navStack.pop();
+    if (previous) previous(); else showAdminList(state.adminKind, state.adminPage);
+  }
+
+  async function openAdminUser(userId, push = true, backAction = null) {
+    stopRoomPolling();
+    if (push) pushAdminView(backAction || (() => showAdminList(state.adminKind, state.adminPage)));
+    app.innerHTML = `<section class="paper panel"><div class="paper-content"><p>Загружаем профиль…</p></div></section>`;
+    try {
+      const data = await api(`/admin/users/${userId}`);
+      renderAdminUser(data);
+    } catch (error) { if (!error.isBanned) showErrorPage(error.message, () => openAdminUser(userId, false)); }
+  }
+
+  function renderAdminUser(data) {
+    const u = data.user;
+    state.currentAdminUserId = u.id;
+    app.innerHTML = `
+      <section class="paper panel"><div class="paper-content">
+        <div class="section-head"><div><button class="link-btn" id="adminBack">← Назад</button><h1>${esc(u.name)}</h1><p class="muted">Профиль пользователя · ID ${u.id}</p></div><span class="status ${u.isBanned?'fail':''}">${u.isBanned?'Заблокирован':esc(u.role)}</span></div>
+        <div class="two-col"><div class="alert-note"><strong>Статистика аккаунта</strong><p>Роль: ${esc(u.role)}<br>Стрик: ${u.dayOfStreak}<br>Последний вход: ${formatDate(u.lastEntry)}<br>Блокировка: ${u.isBanned ? esc(u.reasonForBan || 'Причина не указана') : 'нет'}</p></div>
+          <div class="stack"><button class="paper-btn" id="toggleRole">${u.role === 'Admin' ? 'Снять права администратора' : 'Назначить администратором'}</button><button class="paper-btn ${u.isBanned?'primary':'danger'}" id="toggleBan">${u.isBanned ? 'Разблокировать' : 'Заблокировать'}</button></div></div>
+        <hr class="dashed"><h2>Созданные комнаты (${data.createdRooms.length})</h2><div class="stack" id="userCreatedRooms">${renderUserRoomList(data.createdRooms, false)}</div>
+        <hr class="dashed"><h2>Комнаты, где пользователь гость (${data.guestRooms.length})</h2><div class="stack" id="userGuestRooms">${renderUserRoomList(data.guestRooms, true)}</div>
+      </div></section>`;
+    document.getElementById('adminBack').addEventListener('click', goAdminBack);
+    document.querySelectorAll('[data-open-admin-room]').forEach(el => el.addEventListener('click', () => openAdminRoom(el.dataset.openAdminRoom, true, () => openAdminUser(u.id, false))));
+    document.getElementById('toggleRole').addEventListener('click', () => changeUserRole(u));
+    document.getElementById('toggleBan').addEventListener('click', () => changeBan(u));
+  }
+
+  function renderUserRoomList(rooms, isGuest = false) {
+    if (!rooms.length) return '<div class="empty">Нет комнат.</div>';
+    return rooms.map(r => `<article class="guest-card" data-open-admin-room="${r.roomId}"><div class="guest-title"><strong class="room-word" style="font-size:22px">${esc(r.displayWord)}</strong><span class="status ${statusClass(r.status)}">${r.status ? esc(statusLabel(r.status)) : (isGuest ? 'Гость' : 'Создатель')}</span></div><div class="room-meta"><span>Гостей: ${r.guestCount}</span>${r.status ? `<span>Ошибок: ${r.mistakesCount ?? 0}/${r.maxMistakes ?? 6}</span>` : ''}<span>${formatDate(r.createdAtUtc)}</span></div>${r.status ? `<div class="room-meta"><span>Введено: ${esc(r.guessedLetters || '—')}</span><span>Ошибки: <span class="wrong-inline">${esc(r.wrongLetters || '—')}</span></span></div>` : ''}<p class="muted small">Открыть комнату →</p></article>`).join('');
+  }
+
+  async function changeUserRole(user) {
+    const nextRole = user.role === 'Admin' ? 'User' : 'Admin';
+    const yes = await confirmAction('Изменить роль?', `Назначить пользователю «${user.name}» роль ${nextRole}?`, 'Изменить');
+    if (!yes) return;
+    try { await api(`/admin/users/${user.id}/role`, { method:'PUT', body:JSON.stringify({ role:nextRole }) }); toast('Роль обновлена.'); openAdminUser(user.id, false); }
+    catch (error) { if (!error.isBanned) toast(error.message); }
+  }
+
+  async function changeBan(user) {
+    let reason = '';
+    if (!user.isBanned) {
+      const result = await openModal('Причина блокировки', `<p>Укажите причину. Она будет показана пользователю при следующей попытке входа или API-запросе.</p><div class="field"><label for="banReason">Причина</label><textarea id="banReason" placeholder="Нарушение правил…"></textarea></div>`, [
+        { label:'Отмена', value:null }, { label:'Продолжить', value:() => document.getElementById('banReason')?.value.trim() || '', className:'danger' }
+      ]);
+      if (result === null) return;
+      reason = result;
+    }
+    const yes = await confirmAction(user.isBanned ? 'Разблокировать пользователя?' : 'Заблокировать пользователя?', user.isBanned ? `Снять блокировку с «${user.name}»?` : `Заблокировать «${user.name}»? Пользователь будет немедленно отключён от API. Причина: ${reason || 'не указана'}`, user.isBanned ? 'Разблокировать' : 'Заблокировать', !user.isBanned);
+    if (!yes) return;
+    try {
+      await api(`/admin/users/${user.id}/ban`, { method:'PUT', body:JSON.stringify({ isBanned:!user.isBanned, reasonForBan:reason }) });
+      toast(user.isBanned ? 'Блокировка снята.' : 'Пользователь заблокирован.'); openAdminUser(user.id, false);
+    } catch (error) { if (!error.isBanned) toast(error.message); }
+  }
+
+  async function openAdminRoom(roomId, push = true, backAction = null) {
+    stopRoomPolling();
+    if (push) pushAdminView(backAction || (() => showAdminList('rooms', state.adminPage)));
+    app.innerHTML = `<section class="paper panel"><div class="paper-content"><p>Загружаем комнату…</p></div></section>`;
+    try {
+      const data = await api(`/admin/rooms/${roomId}`);
+      renderAdminRoom(data);
+    } catch (error) { if (!error.isBanned) showErrorPage(error.message, () => openAdminRoom(roomId, false)); }
+  }
+
+  function openAdminUserFromStackFallback() {
+    if (state.navStack.length) return goAdminBack();
+    showAdminList('rooms', state.adminPage);
+  }
+
+  function renderAdminRoom(room) {
+    state.currentAdminRoomId = room.roomId;
+    app.innerHTML = `
+      <section class="paper panel"><div class="paper-content">
+        <div class="section-head"><div><button class="link-btn" id="adminBack">← Назад</button><h1>${esc(room.displayWord)}</h1><p class="muted">Комната · ${esc(room.roomId)} · ${formatDate(room.createdAtUtc)}</p></div><button class="paper-btn danger" id="adminDeleteRoom">Удалить комнату</button></div>
+        <div class="alert-note"><strong>Создатель:</strong> <button class="link-btn" id="creatorLink">${esc(room.creator.name)}</button> · ID ${room.creator.id} · ${esc(room.creator.role)}${room.creator.isBanned?' · заблокирован':''}</div>
+        <hr class="dashed"><h2>Гости (${room.guestCount})</h2><div class="guest-list">${room.guests.length ? room.guests.map(g => `<article class="guest-card"><div class="guest-title"><button class="link-btn" data-admin-guest="${g.userId}">${esc(g.name)}</button><span class="status ${statusClass(g.session?.status)}">${esc(g.session ? statusLabel(g.session.status) : 'Не начал')}</span></div>${g.session ? `<div class="room-word" style="font-size:22px;margin-top:6px">${esc(g.session.displayWord)}</div><div class="room-meta"><span>Ошибок: ${g.session.mistakesCount}/${g.session.maxMistakes}</span><span>Угадано: ${esc(g.session.guessedLetters || '—')}</span><span>Ошибки: ${esc(g.session.wrongLetters || '—')}</span></div>` : '<p class="muted small">Сессия не создана.</p>'}</article>`).join('') : '<div class="empty">Гостей пока нет.</div>'}</div>
+      </div></section>`;
+    document.getElementById('adminBack').addEventListener('click', goAdminBack);
+    document.getElementById('creatorLink').addEventListener('click', () => openAdminUser(room.creator.id, true, () => openAdminRoom(room.roomId, false)));
+    document.querySelectorAll('[data-admin-guest]').forEach(b => b.addEventListener('click', () => openAdminUser(Number(b.dataset.adminGuest), true, () => openAdminRoom(room.roomId, false))));
+    document.getElementById('adminDeleteRoom').addEventListener('click', async () => {
+      const yes = await confirmAction('Удалить комнату?', `Удалить «${room.displayWord}»? Все сессии будут удалены, а участникам придут уведомления.`, 'Удалить', true);
+      if (!yes) return;
+      try { await api(`/admin/rooms/${room.roomId}`, { method:'DELETE' }); toast('Комната удалена.'); goAdminBack(); }
+      catch (error) { if (!error.isBanned) toast(error.message); }
+    });
+  }
+
+  // Desktop keyboard input follows the active OS layout via KeyboardEvent.key.
+  // The on-screen layout defaults to the browser locale because browsers do not expose
+  // the operating system's currently selected keyboard layout to web pages.
+  if (navigator.keyboard?.addEventListener) {
+    navigator.keyboard.addEventListener('layoutchange', async () => {
+      await detectKeyboardLayout();
+      if (state.view === 'daily') renderDailyGame();
+      else if (state.view === 'room' && state.room && !state.room.isCreator) renderRoomGame();
+    });
+  }
+
+  document.addEventListener('keydown', event => {
+    if (isTouchDevice() || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.target && /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
+    if (event.key && event.key.length === 1 && /[A-Za-zА-Яа-яЁё]/u.test(event.key)) {
+      const context = state.view === 'daily' ? 'daily' : state.view === 'room' && state.room && !state.room.isCreator ? 'room' : null;
+      if (context) {
+        const session = context === 'daily' ? state.dailySession : state.room.session;
+        if (session?.status === 'Play') {
+          event.preventDefault();
+          submitGuess(event.key.toLocaleUpperCase('ru-RU'), context);
+        }
+      }
+    }
+  });
+
+  async function boot() {
+    if (!state.token) return renderAuth();
+    if (tokenExpired(state.token)) {
+      clearToken();
+      return renderAuth('Срок действия авторизации истёк. Войдите снова.');
+    }
+    try {
+      scheduleTokenExpiry(state.token);
+      state.user = await api('/auth/me');
+      await afterAuthentication();
+    } catch (error) {
+      if (error.isBanned) return;
+      if (error.status === 401) return;
+      showErrorPage(error.message, boot);
+    }
+  }
+
+  boot();
+})();

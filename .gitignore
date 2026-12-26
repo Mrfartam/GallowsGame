@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.vs/
+.vscode/
+.idea/
+.env
+.env.*
+!/.env.example
+secrets/*
+!secrets/README.md
+*.csproj.user

@@ -1,0 +1,16 @@
+**/bin/
+**/obj/
+**/.git/
+**/.vs/
+**/.vscode/
+**/.idea/
+**/node_modules/
+**/*.user
+**/*.suo
+**/*.zip
+**/*.http
+**/secrets/
+.env
+.env.*
+secrets/
+.gitignore

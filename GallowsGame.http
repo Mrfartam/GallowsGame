@@ -1,0 +1,6 @@
+@GallowsGame_HostAddress = http://localhost:5196
+
+GET {{GallowsGame_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

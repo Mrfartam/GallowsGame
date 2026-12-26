@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eee4c9">
+  <title>Виселица — игра в слова</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="paper-grain" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="/" id="brandHome" aria-label="На главную">
+      <span class="brand-mark">В</span>
+      <span><strong>Виселица</strong><small>игра в слова</small></span>
+    </a>
+    <div class="header-right" id="headerRight"></div>
+  </header>
+  <nav class="main-nav" id="mainNav" hidden></nav>
+  <main id="app" class="app-main" aria-live="polite">
+    <section class="paper auth-paper"><h1>Загружаем игру…</h1></section>
+  </main>
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+</body>
+</html>
