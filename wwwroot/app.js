@@ -454,41 +454,59 @@
   function hangmanSvg(mistakes) {
     const n = Math.max(0, Math.min(6, Number(mistakes) || 0));
     const lines = [
-      `<path class="ink-line" d="M65 220 V24 H300 M35 220 H110"/>`
+      // The gallows is kept high enough to leave a clear gap before the word.
+      `<path class="ink-line" d="M70 258 V28 H300 M38 258 H112"/>`
     ];
 
     if (n >= 1) {
       lines.push(
-        `<path class="ink-line" d="M65 58 L108 24 M300 24 V53"/>`,
-        `<path class="rope-line" d="M300 53 V65 C289 65 287 78 294 85 C297 88 303 88 306 85 C313 78 311 65 300 65"/>`
+        `<path class="ink-line" d="M70 68 L112 28"/>`,
+        // The loop is a single continuous noose. When the head appears,
+        // the head is drawn over it so the rope visibly wraps around the neck.
+        `<path class="rope-line" d="M300 28 V122 C315 122 318 131 312 137 C306 143 294 143 288 137 C282 131 285 122 300 122"/>`
       );
     }
 
-    // A simple wooden stool, removed in the final stage.
+    // A small wooden stool. It disappears when the figure reaches the final stage.
     if (n >= 2 && n < 6) {
-      lines.push(`<path class="ink-line chair-line" d="M272 204 H328 M280 204 L283 227 M320 204 L317 227 M283 218 H317"/>`);
+      lines.push(`<path class="ink-line chair-line" d="M269 224 H331 M277 224 L281 258 M323 224 L319 258 M281 244 H319"/>`);
     }
 
     if (n >= 3) {
       lines.push(
-        `<ellipse class="ink-line body-line" cx="300" cy="151" rx="13" ry="22"/>`,
-        `<path class="ink-line" d="M300 171 L281 198 M300 171 L319 198"/>`
+        `<ellipse class="ink-line body-line" cx="300" cy="163" rx="14" ry="26"/>`
       );
-    }
-    if (n >= 4) {
-      lines.push(`<path class="ink-line" d="M300 140 L274 156 M300 140 L326 156"/>`);
-    }
-    if (n >= 5) {
-      lines.push(`<circle class="ink-line head-line" cx="300" cy="107" r="19"/>`);
-      if (n < 6) {
-        lines.push(`<path class="face-line" d="M292 104 Q294 102 296 104 M304 104 Q306 102 308 104 M293 114 Q300 119 307 114"/>`);
+
+      // Legs hang more vertically in the final pose; while alive, the feet
+      // angle outward and rest above the stool seat.
+      if (n >= 6) {
+        lines.push(`<path class="ink-line limb-line" d="M291 184 L289 231 M309 184 L311 231"/>`);
+      } else {
+        lines.push(`<path class="ink-line limb-line" d="M291 184 L272 219 M309 184 L328 219"/>`);
       }
     }
-    if (n >= 6) {
-      lines.push(`<path class="face-line" d="M292 100 L297 105 M297 100 L292 105 M303 100 L308 105 M308 100 L303 105 M293 117 Q300 110 307 117"/>`);
+
+    if (n >= 4) {
+      // Arms start at the shoulders, not at the middle of the torso.
+      if (n >= 6) {
+        lines.push(`<path class="ink-line limb-line" d="M288 145 L278 180 M312 145 L322 180"/>`);
+      } else {
+        lines.push(`<path class="ink-line limb-line" d="M288 145 L264 166 M312 145 L336 166"/>`);
+      }
     }
 
-    return `<svg class="hangman-svg" viewBox="0 0 390 245" role="img" aria-label="Виселица: ${n} из 6 ошибок">${lines.join('')}</svg>`;
+    if (n >= 5) {
+      lines.push(`<circle class="ink-line head-line head-fill" cx="300" cy="116" r="22"/>`);
+      if (n < 6) {
+        lines.push(`<path class="face-line" d="M291 113 Q294 110 297 113 M303 113 Q306 110 309 113 M292 124 Q300 129 308 124"/>`);
+      }
+    }
+
+    if (n >= 6) {
+      lines.push(`<path class="face-line" d="M291 110 L297 116 M297 110 L291 116 M303 110 L309 116 M309 110 L303 116 M292 127 Q300 120 308 127"/>`);
+    }
+
+    return `<svg class="hangman-svg" viewBox="0 0 400 285" role="img" aria-label="Виселица: ${n} из 6 ошибок">${lines.join('')}</svg>`;
   }
 
   function gameMarkup(session, heading, stats, context) {
@@ -522,7 +540,7 @@
               <button class="paper-btn" type="button" id="layoutSwitch">${state.keyboardLayout === 'ru' ? 'РУС' : 'ENG'} ⇄</button></div>
           </div>
           <div class="hangman-wrap">${hangmanSvg(stage)}</div>
-          ${result}
+          <div class="game-result-slot" aria-live="polite">${result}</div>
           <div class="word-display" aria-label="Загаданное слово">${esc(display)}</div>
           ${dailyStats}
           ${complete ? '' : `<div class="keyboard ${state.keyboardLayout === 'ru' ? 'ru-keyboard' : ''}" aria-label="Виртуальная клавиатура">${keyboard}</div><p class="keyboard-hint">${isTouchDevice() ? 'На сенсорном экране используйте кнопки ниже.' : 'Можно нажимать кнопки или вводить буквы с физической клавиатуры.'} Раскладка переключается кнопкой ${state.keyboardLayout === 'ru' ? 'РУС' : 'ENG'}.</p>`}
