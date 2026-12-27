@@ -112,7 +112,7 @@ public class GallowsGameService(GallowsGameDBContext db) : IGallowsGameService
             };
 
             db.GameSessions.Add(session);
-                try
+            try
             {
                 await db.SaveChangesAsync();
             }
@@ -260,7 +260,7 @@ public class GallowsGameService(GallowsGameDBContext db) : IGallowsGameService
                 UpdatedAt = DateTime.UtcNow
             };
             db.GameSessions.Add(session);
-            }
+        }
 
         if (membershipAdded || sessionCreated)
         {

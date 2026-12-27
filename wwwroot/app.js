@@ -152,7 +152,7 @@
     const current = Number(response.headers.get('X-Streak-Current'));
     if (!Number.isFinite(previous) || !Number.isFinite(current)) return;
 
-    const update = { previous, current };
+    const update = { previous, current, updated: true, reason: 'day-boundary' };
     state.pendingStreakUpdate = update;
     if (state.user) {
       state.user.dayOfStreak = current;
@@ -168,7 +168,10 @@
   function updateStreakIndicator() {
     const indicator = document.getElementById('streakIndicator');
     if (!indicator || !state.user) return;
-    indicator.innerHTML = `<span class="streak-flame" aria-hidden="true">🔥</span><strong>${Number(state.user.dayOfStreak || 0)}</strong><span class="streak-days">дн. подряд</span>`;
+    const days = Math.max(0, Number(state.user.dayOfStreak) || 0);
+    indicator.innerHTML = `<span class="streak-flame" aria-hidden="true">🔥</span><strong>${days}</strong><span class="streak-days">дн. подряд</span>`;
+    indicator.setAttribute('aria-label', `Серия входов: ${days} дней подряд`);
+    indicator.title = `Вы заходите ${days} ${days === 1 ? 'день' : 'дней'} подряд`;
     indicator.hidden = false;
   }
 
@@ -179,16 +182,23 @@
     return new Promise(resolve => {
       const current = Math.max(1, Number(update.current) || 1);
       const previous = Math.max(0, Number(update.previous) || 0);
-      const continued = previous > 0 && current === previous + 1;
+      const continued = Boolean(update.updated) && previous > 0 && current === previous + 1;
+      const newSeries = Boolean(update.updated) && !continued;
       const from = continued ? previous : 0;
+      const title = continued ? 'Серия продолжается!' : newSeries ? 'Новая серия!' : 'Рады снова видеть!';
+      const message = continued
+        ? 'Ещё один день — ещё один шаг к рекорду.'
+        : newSeries
+          ? 'Заходи каждый день, чтобы не потерять серию.'
+          : 'Твоя текущая серия ежедневных посещений.';
       const overlay = document.createElement('div');
       overlay.className = 'streak-intro';
       overlay.innerHTML = `
         <section class="streak-intro-card" role="status" aria-live="polite">
           <div class="streak-intro-flame" aria-hidden="true">🔥</div>
-          <h2>${continued ? 'Серия продолжается!' : 'Новая серия!'}</h2>
+          <h2>${title}</h2>
           <div class="streak-intro-count"><strong id="streakIntroCount">${from}</strong><span>дней подряд</span></div>
-          <p>${continued ? 'Ещё один день — ещё один шаг к рекорду.' : 'Заходи каждый день, чтобы не потерять серию.'}</p>
+          <p>${message}</p>
         </section>`;
       document.body.appendChild(overlay);
 
@@ -320,12 +330,13 @@
         const result = await api('/auth/login', { method: 'POST', body: JSON.stringify({ name, password }) });
         setToken(result.token);
         state.user = result.user;
-        if (result.streakUpdated) {
-          state.pendingStreakUpdate = {
-            previous: Number(result.previousStreak || 0),
-            current: Number(result.user?.dayOfStreak || 1)
-          };
-        }
+        const currentStreak = Math.max(0, Number(result.user?.dayOfStreak) || 0);
+        state.pendingStreakUpdate = {
+          previous: Math.max(0, Number(result.previousStreak) || 0),
+          current: currentStreak,
+          updated: Boolean(result.streakUpdated),
+          reason: 'login'
+        };
         await afterAuthentication();
       } catch (error) {
         if (error.status === 403 && !error.isBanned) {

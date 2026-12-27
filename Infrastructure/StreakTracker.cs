@@ -6,6 +6,9 @@ public readonly record struct StreakUpdate(int PreviousStreak, int CurrentStreak
 
 public static class StreakTracker
 {
+    /// <summary>Counts at most one active day per UTC calendar date.
+    /// Registration alone does not count: a zero streak becomes one on the first authenticated visit.
+    /// </summary>
     public static StreakUpdate UpdateIfNeeded(User user, DateTime nowUtc, bool refreshLastEntryOnSameDay = false)
     {
         var previousStreak = user.DayOfStreak;

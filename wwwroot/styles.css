@@ -34,10 +34,10 @@ body {
 .brand strong { display:block; font:700 29px/25px var(--hand); letter-spacing:.3px; }
 .brand small { display:block; margin-top:4px; color:var(--muted); font:14px var(--body); letter-spacing:1px; }
 .header-right { justify-self:end; display:flex; align-items:center; gap:10px; }
-.streak-indicator { justify-self:center; display:inline-flex; align-items:center; gap:7px; padding:6px 13px; border:1px solid #d5a56d; border-radius:999px; background:linear-gradient(145deg,#fff3d9,#f4dfb8); color:#8d4a2d; box-shadow:0 2px 0 rgba(112,72,37,.12); font-size:18px; white-space:nowrap; }
+.streak-indicator { justify-self:center; display:inline-flex; align-items:center; gap:7px; min-height:40px; padding:6px 15px; border:1px solid #d5a56d; border-radius:999px; background:linear-gradient(145deg,#fff3d9,#f4dfb8); color:#8d4a2d; box-shadow:0 2px 0 rgba(112,72,37,.12); font-size:19px; white-space:nowrap; visibility:visible; }
 .streak-indicator[hidden] { display:none; }
 .streak-indicator strong { color:#7f3e28; font:700 25px/1 var(--hand); font-variant-numeric:tabular-nums; }
-.streak-flame { display:inline-block; font-size:21px; transform-origin:50% 85%; animation:flame-warm 2.2s ease-in-out infinite; }
+.streak-flame { display:inline-block; font-size:24px; line-height:1; transform-origin:50% 85%; animation:flame-warm 1.7s ease-in-out infinite; }
 @keyframes flame-warm { 0%,100% { transform:rotate(-4deg) scale(1); } 50% { transform:rotate(5deg) scale(1.09); } }
 .main-nav { max-width:1180px; margin:0 auto 15px; padding:0 22px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .main-nav[hidden] { display:none; }
@@ -76,10 +76,14 @@ p { line-height:1.35; }
 .between { justify-content:space-between; }
 .center { text-align:center; }
 .two-col { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; align-items:start; }
-.room-column-head { display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:44px; margin:0 0 16px; }
-.room-column-head h2 { margin:0; }
-.room-head-spacer { display:block; min-width:1px; min-height:26px; }
-.rooms-column > .stack { align-content:start; }
+.rooms-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; align-items:start; }
+.rooms-column { display:flex; flex-direction:column; align-items:stretch; min-width:0; }
+.room-column-head { display:flex; justify-content:space-between; align-items:center; gap:10px; flex:0 0 52px; height:52px; min-height:52px; margin:0 0 16px; }
+.room-column-head h2 { margin:0; line-height:1; }
+.room-head-spacer { display:block; width:1px; height:26px; flex:0 0 1px; }
+.rooms-column > .stack { align-content:start; margin:0; padding:0; }
+.rooms-column > .stack > :first-child { margin-top:0; }
+.rooms-column > .stack > .empty, .rooms-column > .stack > .room-card { align-self:start; width:100%; }
 .panel { padding:22px; }
 .section-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
 .field { display:grid; gap:5px; margin:13px 0; }
@@ -99,7 +103,7 @@ p { line-height:1.35; }
 .hangman-svg { width:100%; height:100%; overflow:visible; }
 .hangman-svg .ink-line { stroke:#274c77; stroke-width:4.5; stroke-linecap:round; stroke-linejoin:round; fill:none; }
 .hangman-svg .rope-line { stroke:#274c77; stroke-width:4.2; stroke-linecap:round; stroke-linejoin:round; fill:none; }
-.hangman-svg .chair-line { stroke-width:4.5; }
+.hangman-svg .chair-line { stroke-width:4.5; stroke-linejoin:round; }
 .hangman-svg .body-line { stroke-width:4.4; }
 .hangman-svg .head-line { stroke-width:4.4; }
 .hangman-svg .face-line { stroke:#274c77; stroke-width:3.3; stroke-linecap:round; fill:none; }
@@ -186,7 +190,8 @@ hr.dashed { border:0; border-top:1px dashed #cdbd98; margin:17px 0; }
   .admin-tabs { width:100%; }
   .admin-tabs .paper-btn { flex:1 1 auto; padding:8px 10px; font-size:19px; }
   .nav-spacer { display:none; }
-  .two-col, .room-grid { grid-template-columns:1fr; }
+  .two-col, .room-grid, .rooms-columns { grid-template-columns:1fr; }
+  .room-column-head { flex-basis:48px; height:48px; min-height:48px; }
   .game-paper { padding:13px 10px 18px; }
   .hangman-wrap { height:clamp(155px,45vw,205px); width:min(100%,380px); }
   .word-display { min-height:66px; padding:10px 8px; letter-spacing:.08em; }
