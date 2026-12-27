@@ -1,6 +1,6 @@
 # GallowsGame
 
-GallowsGame is an ASP.NET Core 10 game application with a static frontend, PostgreSQL and Kafka.
+GallowsGame is an ASP.NET Core 10 game application with a static frontend and PostgreSQL.
 
 ## Game rules represented by the backend
 
@@ -27,7 +27,7 @@ All titles and guessed letters are normalized with invariant uppercase. Letter g
 
 ## Docker deployment (Linux VPS)
 
-Requirements: Docker Engine 20.10.4 or newer and the Docker Compose V2 plugin. The Kafka image runs as UID 1000; the `kafka-data-init` service prepares its named volume before Kafka starts.
+Requirements: Docker Engine 20.10.4 or newer and the Docker Compose V2 plugin. 
 
 1. Copy `.env.example` to `.env` and set `ADMIN_LOGIN`.
 2. Create secrets:
@@ -62,7 +62,7 @@ docker compose up -d --force-recreate api
 docker compose logs -f --tail=100 api
 ```
 
-Do not run `docker compose down -v` during an application update: it removes the named database and Kafka volumes.
+Do not run `docker compose down -v` during an application update: it removes the PostgreSQL volume.
 
 The API applies EF Core migrations during startup and creates the initial administrator if `ADMIN_LOGIN` and the admin password secret are configured and no account with that normalized name exists. An existing account is never overwritten or silently promoted; choose an unused `ADMIN_LOGIN` on first deployment. The initial admin is created only once; changing `admin_password.txt` later does not reset an existing database account. Change account data through the application or directly in the database as appropriate.
 
@@ -101,11 +101,11 @@ WHERE "Role" NOT IN ('Admin', 'User', 'Banned');
 
 Resolve any returned duplicates and orphaned references before starting the new API. Map any unexpected legacy role values to `User` or `Admin` deliberately before migration. The migration converts legacy `Role = 'Banned'` users to `Role = 'User', IsBanned = true`. Older room sessions did not contain a `RoomId`, so they cannot be reliably assigned to rooms when multiple rooms share a word. All legacy non-daily sessions with no `RoomId` are preserved but are not linked to the new room flow. Existing guest memberships are retained; when a guest opens a room again, the join endpoint creates their new room-specific session. This means their old, unlinked attempt is not resumed automatically.
 
-Only the API is published. PostgreSQL and Kafka stay on a private Docker bridge network. Back up `postgres_data` and `kafka_data` volumes. This is a single-node deployment, not a high-availability setup.
+Only the API is published. PostgreSQL stay on a private Docker bridge network. Back up the `postgres_data` volume. This is a single-node deployment, not a high-availability setup.
 
-## Kafka and persistence
+## Persistence
 
-PostgreSQL is the source of truth for users, rooms, daily challenges and game sessions. Every session change is saved together with an Outbox row in the same PostgreSQL transaction. `OutboxPublisherWorker` forwards committed snapshots to the compacted `gallows-session-state` topic. Room deletion emits Kafka tombstones for the sessions belonging to that room. Kafka is not consumed back into the primary database, so an old snapshot cannot overwrite newer PostgreSQL state.
+PostgreSQL is the only persistence service and the source of truth for users, rooms, daily challenges, game sessions and room-deletion notices. Game state is read and updated directly through the API and PostgreSQL. There is no message broker, background event publisher, or secondary session-state store.
 
 ## API contract
 
@@ -159,7 +159,7 @@ Role is independent from ban state. Existing JWTs are checked against the databa
 
 ## Development
 
-For local `dotnet run`, provide `JwtSettings:Secret` (at least 32 UTF-8 bytes) through .NET User Secrets or environment variables, plus a working PostgreSQL connection string. Kafka settings are in `appsettings.json`; if Kafka is not running locally, the API can still start, but the outbox publisher will retry and log delivery failures.
+For local `dotnet run`, provide `JwtSettings:Secret` (at least 32 UTF-8 bytes) through .NET User Secrets or environment variables, plus a working PostgreSQL connection string. 
 
 OpenAPI is mapped at `/openapi/v1.json` in Development. `/` serves the frontend from `wwwroot` (`index.html`, `styles.css`, and `app.js`). The on-screen keyboard uses the active keyboard layout through the browser Keyboard API when available; otherwise it defaults to the browser UI locale and can be switched manually. Physical key input uses the actual `KeyboardEvent.key` produced by the system layout.
 

@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace GallowsGame.Services;
 
-public class AdminService(GallowsGameDBContext db) : IAdminService
+public class AdminService(GallowsGameDBContext _dbContext) : IAdminService
 {
     private const int PageSize = 10;
     private static readonly HashSet<string> AllowedRoles = new(StringComparer.Ordinal)
@@ -28,7 +28,7 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
         if (normalizedWords.Count == 0)
             return 0;
 
-        var existingWords = await db.Words
+        var existingWords = await _dbContext.Words
             .Where(w => !w.IsCustomWord)
             .Select(w => w.StringWord)
             .ToListAsync();
@@ -48,8 +48,8 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
         if (newWords.Count == 0)
             return 0;
 
-        db.Words.AddRange(newWords);
-        await db.SaveChangesAsync();
+        _dbContext.Words.AddRange(newWords);
+        await _dbContext.SaveChangesAsync();
         return newWords.Count;
     }
 
@@ -58,27 +58,27 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
         if (!AllowedRoles.Contains(role))
             throw new RequestValidationException("Допустимые роли: User, Admin.");
 
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId)
+        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId)
             ?? throw new NotFoundException("Пользователь не найден.");
 
         user.Role = role;
-        await db.SaveChangesAsync();
+        await _dbContext.SaveChangesAsync();
     }
 
     public async Task SetUserBanStateAsync(int userId, string reason, bool ban)
     {
-        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId)
+        var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == userId)
             ?? throw new NotFoundException("Пользователь не найден.");
 
         user.IsBanned = ban;
         user.ReasonForBan = ban ? (reason?.Trim() ?? string.Empty) : string.Empty;
-        await db.SaveChangesAsync();
+        await _dbContext.SaveChangesAsync();
     }
 
     public async Task<PagedResult<UserAdminDTO>> GetUsersAsync(int page)
     {
         page = Math.Max(1, page);
-        var query = db.Users.AsNoTracking().OrderBy(u => u.Id);
+        var query = _dbContext.Users.AsNoTracking().OrderBy(u => u.Id);
         var total = await query.CountAsync();
         var skip = (int)Math.Min(((long)page - 1) * PageSize, int.MaxValue);
         var items = await query
@@ -95,7 +95,7 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
     public async Task<PagedResult<RoomAdminDTO>> GetRoomsAsync(int page)
     {
         page = Math.Max(1, page);
-        var query = db.Rooms.AsNoTracking().OrderByDescending(r => r.CreatedAtUtc).ThenBy(r => r.Id);
+        var query = _dbContext.Rooms.AsNoTracking().OrderByDescending(r => r.CreatedAtUtc).ThenBy(r => r.Id);
         var total = await query.CountAsync();
         var skip = (int)Math.Min(((long)page - 1) * PageSize, int.MaxValue);
         var rows = await query
@@ -130,14 +130,14 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
 
     public async Task<AdminUserDetailsDTO> GetUserDetailsAsync(int userId)
     {
-        var user = await db.Users.AsNoTracking()
+        var user = await _dbContext.Users.AsNoTracking()
             .Where(u => u.Id == userId)
             .Select(u => new UserAdminDTO(
                 u.Id, u.Name, u.Role, u.IsBanned, u.ReasonForBan, u.DayOfStreak, u.LastEntry))
             .FirstOrDefaultAsync()
             ?? throw new NotFoundException("Пользователь не найден.");
 
-        var createdRoomRows = await db.Rooms.AsNoTracking()
+        var createdRoomRows = await _dbContext.Rooms.AsNoTracking()
             .Where(r => r.CreatorId == userId)
             .OrderByDescending(r => r.CreatedAtUtc)
             .Select(r => new
@@ -152,7 +152,7 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
             r.Id, r.DisplayWord.ToUpperInvariant(), r.CreatedAtUtc, r.GuestCount,
             null, null, null, null, null)).ToList();
 
-        var guestRoomRows = await db.Rooms.AsNoTracking()
+        var guestRoomRows = await _dbContext.Rooms.AsNoTracking()
             .Where(r => r.Guests.Any(g => g.Id == userId))
             .OrderByDescending(r => r.CreatedAtUtc)
             .Select(r => new
@@ -165,7 +165,7 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
             .ToListAsync();
 
         var guestRoomIds = guestRoomRows.Select(r => r.Id).ToArray();
-        var sessions = await db.GameSessions.AsNoTracking()
+        var sessions = await _dbContext.GameSessions.AsNoTracking()
             .Where(s => s.UserId == userId && s.RoomId != null && guestRoomIds.Contains(s.RoomId.Value))
             .ToDictionaryAsync(s => s.RoomId!.Value);
 
@@ -189,14 +189,14 @@ public class AdminService(GallowsGameDBContext db) : IAdminService
 
     public async Task<AdminRoomDetailsDTO> GetRoomDetailsAsync(Guid roomId)
     {
-        var room = await db.Rooms.AsNoTracking()
+        var room = await _dbContext.Rooms.AsNoTracking()
             .Include(r => r.Word)
             .Include(r => r.Creator)
             .Include(r => r.Guests)
             .FirstOrDefaultAsync(r => r.Id == roomId)
             ?? throw new NotFoundException("Комната не найдена. Возможно, она была удалена.");
 
-        var sessions = await db.GameSessions.AsNoTracking()
+        var sessions = await _dbContext.GameSessions.AsNoTracking()
             .Include(s => s.Word)
             .Where(s => s.RoomId == roomId)
             .ToDictionaryAsync(s => s.UserId);

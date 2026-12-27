@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using GallowsGame.DBInfrastructure;
+using GallowsGame.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
 namespace GallowsGame.Middleware;
@@ -19,10 +20,8 @@ public sealed class RefreshUserClaimsMiddleware(RequestDelegate next)
             }
             else
             {
-                var user = await db.Users.AsNoTracking()
-                    .Where(u => u.Id == userId)
-                    .Select(u => new { u.Id, u.Name, u.Role, u.IsBanned, u.ReasonForBan })
-                    .FirstOrDefaultAsync(context.RequestAborted);
+                var user = await db.Users
+                    .FirstOrDefaultAsync(u => u.Id == userId, context.RequestAborted);
 
                 if (user is not null && user.IsBanned && context.Request.Path.StartsWithSegments("/api"))
                 {
@@ -44,6 +43,18 @@ public sealed class RefreshUserClaimsMiddleware(RequestDelegate next)
                 }
                 else
                 {
+                    if (context.Request.Path.StartsWithSegments("/api"))
+                    {
+                        var streakUpdate = StreakTracker.UpdateIfNeeded(user, DateTime.UtcNow);
+                        if (streakUpdate.Updated)
+                        {
+                            await db.SaveChangesAsync(context.RequestAborted);
+                            context.Response.Headers["X-Streak-Updated"] = "true";
+                            context.Response.Headers["X-Streak-Previous"] = streakUpdate.PreviousStreak.ToString();
+                            context.Response.Headers["X-Streak-Current"] = streakUpdate.CurrentStreak.ToString();
+                        }
+                    }
+
                     foreach (var claim in identity.FindAll(ClaimTypes.Role).ToList())
                         identity.RemoveClaim(claim);
                     foreach (var claim in identity.FindAll(ClaimTypes.Name).ToList())

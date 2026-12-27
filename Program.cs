@@ -1,6 +1,5 @@
 using System.Security.Claims;
 using System.Text;
-using Confluent.Kafka;
 using GallowsGame.DBInfrastructure;
 using GallowsGame.Infrastructure;
 using GallowsGame.Middleware;
@@ -29,21 +28,6 @@ builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IGallowsGameService, GallowsGameService>();
 builder.Services.AddScoped<IAdminService, AdminService>();
 builder.Services.AddDbContext<GallowsGameDBContext>(options => options.UseNpgsql(connectionString));
-
-var kafkaBootstrapServers = builder.Configuration["Kafka:BootstrapServers"] ?? "localhost:9092";
-builder.Services.AddSingleton<IProducer<string, string>>(_ =>
-{
-    var producerConfig = new ProducerConfig
-    {
-        BootstrapServers = kafkaBootstrapServers,
-        Acks = Acks.All,
-        EnableIdempotence = true,
-        MessageSendMaxRetries = 10,
-        RetryBackoffMs = 500
-    };
-    return new ProducerBuilder<string, string>(producerConfig).Build();
-});
-builder.Services.AddHostedService<OutboxPublisherWorker>();
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
 var jwtSecret = jwtSettings["Secret"];

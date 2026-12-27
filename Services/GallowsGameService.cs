@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using GallowsGame.DBInfrastructure;
 using GallowsGame.DTOs;
 using GallowsGame.Infrastructure;
@@ -10,7 +9,7 @@ using Npgsql;
 
 namespace GallowsGame.Services;
 
-public class GallowsGameService(GallowsGameDBContext db, IConfiguration configuration) : IGallowsGameService
+public class GallowsGameService(GallowsGameDBContext db) : IGallowsGameService
 {
     private const int MaxMistakes = 6;
     private const string Playing = "Play";
@@ -59,11 +58,9 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
 
         session.Version++;
         session.UpdatedAt = DateTime.UtcNow;
-        AddSessionSnapshotToOutbox(session);
 
         try
         {
-            // GameSession and its outbox snapshot are committed in the same DB transaction.
             await db.SaveChangesAsync();
         }
         catch (DbUpdateConcurrencyException)
@@ -86,8 +83,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
 
     public async Task<DailyChallengeSessionDTO> GetOrCreateTodayDailySessionAsync(int userId)
     {
-        // Capture the UTC date once so a request crossing midnight cannot create yesterday's
-        // challenge and then query for tomorrow's challenge in the same operation.
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         await EnsureDailyChallengeAsync(today);
 
@@ -117,14 +112,12 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             };
 
             db.GameSessions.Add(session);
-            AddSessionSnapshotToOutbox(session);
-            try
+                try
             {
                 await db.SaveChangesAsync();
             }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex))
             {
-                // A parallel request created this user's daily session first.
                 db.ChangeTracker.Clear();
                 challenge = await db.Challenges.AsNoTracking().Include(c => c.Word).FirstAsync(c => c.Date == today);
                 session = await db.GameSessions.AsNoTracking()
@@ -170,7 +163,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
                 .ToListAsync();
             availableWords = availableWords.Where(IsValidDailyWord).ToList();
 
-            // Once all valid imported dictionary words have appeared, start a new cycle.
             if (availableWords.Count == 0)
             {
                 await db.Words
@@ -250,7 +242,7 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             .FirstOrDefaultAsync(s => s.RoomId == roomId && s.UserId == userId);
         var sessionCreated = session is null;
 
-        if (session is null)
+        if (sessionCreated)
         {
             session = new GameSession
             {
@@ -268,8 +260,7 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
                 UpdatedAt = DateTime.UtcNow
             };
             db.GameSessions.Add(session);
-            AddSessionSnapshotToOutbox(session);
-        }
+            }
 
         if (membershipAdded || sessionCreated)
         {
@@ -279,7 +270,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex))
             {
-                // Another concurrent join request won the unique index race.
                 db.ChangeTracker.Clear();
             }
         }
@@ -287,8 +277,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
         return await GetRoomDetailsAsync(userId, roomId);
     }
 
-    // Opening the public invite URL is idempotent: the creator observes the room;
-    // every other authenticated user is joined and receives their own resumable session.
     public async Task<RoomDetailsDTO> OpenRoomAsync(int userId, Guid roomId)
     {
         var room = await db.Rooms.AsNoTracking()
@@ -351,7 +339,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
 
     public async Task<List<RoomListItemDTO>> GetMyRoomsAsync(int userId)
     {
-        // This is the player's resume list: only rooms where the caller is a guest.
         var rooms = await db.Rooms.AsNoTracking()
             .Include(r => r.Word)
             .Where(r => r.Guests.Any(g => g.Id == userId))
@@ -427,8 +414,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
         await using var transaction = await db.Database.BeginTransactionAsync();
 
         var roomSessions = await db.GameSessions.Where(s => s.RoomId == roomId).ToListAsync();
-        foreach (var session in roomSessions)
-            AddSessionTombstoneToOutbox(session);
 
         var recipients = room.Guests.Select(g => g.Id).ToHashSet();
         recipients.UnionWith(roomSessions.Select(s => s.UserId));
@@ -450,15 +435,10 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             });
         }
 
-        // First remove room-owned sessions and the room itself. Keeping this in one
-        // transaction lets us safely remove its custom word after all FK references vanish.
         db.GameSessions.RemoveRange(roomSessions);
         db.Rooms.Remove(room);
         await db.SaveChangesAsync();
 
-        // Dictionary words are never removed. A room's custom word is deleted only when
-        // no other room, game session (including legacy unlinked sessions), or daily
-        // challenge still references it.
         var wordId = room.WordId;
         var wordDeleted = room.Word.IsCustomWord
             && !await db.Rooms.AnyAsync(r => r.WordId == wordId)
@@ -471,7 +451,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
             await db.SaveChangesAsync();
         }
 
-        // Notices, tombstones, room/session deletion and custom-word cleanup commit atomically.
         await transaction.CommitAsync();
         return wordDeleted;
     }
@@ -539,52 +518,6 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
         return result.ToString();
     }
 
-    private void AddSessionSnapshotToOutbox(GameSession session)
-    {
-        var topic = configuration["Kafka:SessionStateTopic"] ?? "gallows-session-state";
-        var payload = JsonSerializer.Serialize(new SessionSnapshot(
-            session.Id,
-            session.UserId,
-            session.WordId,
-            session.RoomId,
-            session.DailyChallengeId,
-            session.GuessedLetters,
-            session.WrongLetters,
-            session.MistakesCount,
-            session.MaxMistakes,
-            session.Status,
-            session.Version,
-            session.CreatedAt,
-            session.UpdatedAt));
-
-        db.OutboxMessages.Add(new OutboxMessage
-        {
-            Id = Guid.NewGuid(),
-            Topic = topic,
-            MessageKey = session.Id.ToString(),
-            AggregateVersion = session.Version,
-            Payload = payload,
-            IsTombstone = false,
-            CreatedAtUtc = DateTime.UtcNow,
-            NextAttemptAtUtc = DateTime.UtcNow
-        });
-    }
-
-    private void AddSessionTombstoneToOutbox(GameSession session)
-    {
-        db.OutboxMessages.Add(new OutboxMessage
-        {
-            Id = Guid.NewGuid(),
-            Topic = configuration["Kafka:SessionStateTopic"] ?? "gallows-session-state",
-            MessageKey = session.Id.ToString(),
-            AggregateVersion = session.Version + 1,
-            Payload = null,
-            IsTombstone = true,
-            CreatedAtUtc = DateTime.UtcNow,
-            NextAttemptAtUtc = DateTime.UtcNow
-        });
-    }
-
     private static bool IsValidDailyWord(Word word) =>
         !string.IsNullOrWhiteSpace(word.StringWord)
         && !word.StringWord.Any(char.IsControl)
@@ -593,18 +526,4 @@ public class GallowsGameService(GallowsGameDBContext db, IConfiguration configur
     private static bool IsUniqueViolation(DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
-    private sealed record SessionSnapshot(
-        Guid SessionId,
-        int UserId,
-        Guid WordId,
-        Guid? RoomId,
-        Guid? DailyChallengeId,
-        string GuessedLetters,
-        string WrongLetters,
-        int MistakesCount,
-        int MaxMistakes,
-        string Status,
-        long Version,
-        DateTime CreatedAtUtc,
-        DateTime UpdatedAtUtc);
 }

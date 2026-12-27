@@ -4,7 +4,6 @@ public class RoomDeletionNotice
 {
     public Guid Id { get; set; }
     public int UserId { get; set; }
-    // Intentionally no Room FK: the notice must survive room deletion.
     public Guid RoomId { get; set; }
     public string Word { get; set; } = string.Empty;
     public DateTime DeletedAtUtc { get; set; } = DateTime.UtcNow;

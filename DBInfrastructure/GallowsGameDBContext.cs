@@ -12,7 +12,6 @@ public class GallowsGameDBContext : DbContext
     public DbSet<Word> Words => Set<Word>();
     public DbSet<DailyChallenge> Challenges => Set<DailyChallenge>();
     public DbSet<GameSession> GameSessions => Set<GameSession>();
-    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<RoomDeletionNotice> RoomDeletionNotices => Set<RoomDeletionNotice>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -35,6 +34,11 @@ public class GallowsGameDBContext : DbContext
                 .WithMany()
                 .HasForeignKey(d => d.WordId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Word>(entity =>
+        {
+            entity.Property(d => d.StringWord).IsRequired();
         });
 
         modelBuilder.Entity<Room>(entity =>
@@ -83,17 +87,6 @@ public class GallowsGameDBContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
 
             entity.Property(s => s.Version).IsConcurrencyToken();
-        });
-
-        modelBuilder.Entity<OutboxMessage>(entity =>
-        {
-            entity.HasIndex(m => new { m.ProcessedAtUtc, m.NextAttemptAtUtc, m.CreatedAtUtc });
-            entity.HasIndex(m => new { m.MessageKey, m.AggregateVersion });
-            entity.Property(m => m.AggregateVersion).HasDefaultValue(0L);
-            entity.Property(m => m.IsTombstone).HasDefaultValue(false);
-            entity.Property(m => m.Topic).IsRequired();
-            entity.Property(m => m.MessageKey).IsRequired();
-            entity.Property(m => m.Payload);
         });
 
         modelBuilder.Entity<RoomDeletionNotice>(entity =>

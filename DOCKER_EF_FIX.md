@@ -41,7 +41,7 @@ docker compose run --rm --no-deps --entrypoint sh api -lc 'ldconfig -p | grep li
 
 Если в логах всё ещё появляется прежний текст ошибки snapshot, почти наверняка используется не тот каталог/compose project или старый исходный код: проверьте, что в обоих snapshot-файлах отсутствует `Navigation("GuestRooms")`, затем повторите сборку без кэша.
 
-Не используйте `docker compose down -v`: это удалит данные PostgreSQL и Kafka.
+Не используйте `docker compose down -v`: это удалит данные PostgreSQL.
 
 ## Ограничение проверки
 

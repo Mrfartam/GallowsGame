@@ -12,6 +12,9 @@
   const state = {
     token: localStorage.getItem(TOKEN_KEY),
     user: null,
+    authReady: false,
+    pendingStreakUpdate: null,
+    streakIntroActive: false,
     view: 'daily',
     dailySession: null,
     dailyStats: null,
@@ -69,6 +72,8 @@
     state.expiryTimer = null;
     state.token = null;
     state.user = null;
+    state.authReady = false;
+    state.pendingStreakUpdate = null;
     localStorage.removeItem(TOKEN_KEY);
     stopNoticePolling();
     stopRoomPolling();
@@ -112,6 +117,7 @@
       throw new Error('Не удалось связаться с сервером. Проверьте подключение и попробуйте ещё раз.');
     }
 
+    captureStreakUpdate(response);
     if (response.status === 204) return null;
     const contentType = response.headers.get('content-type') || '';
     let data = null;
@@ -138,6 +144,74 @@
       throw error;
     }
     return data;
+  }
+
+  function captureStreakUpdate(response) {
+    if (response.headers.get('X-Streak-Updated') !== 'true') return;
+    const previous = Number(response.headers.get('X-Streak-Previous'));
+    const current = Number(response.headers.get('X-Streak-Current'));
+    if (!Number.isFinite(previous) || !Number.isFinite(current)) return;
+
+    const update = { previous, current };
+    state.pendingStreakUpdate = update;
+    if (state.user) {
+      state.user.dayOfStreak = current;
+      updateStreakIndicator();
+    }
+
+    if (state.authReady) {
+      state.pendingStreakUpdate = null;
+      void playStreakIntro(update);
+    }
+  }
+
+  function updateStreakIndicator() {
+    const indicator = document.getElementById('streakIndicator');
+    if (!indicator || !state.user) return;
+    indicator.innerHTML = `<span class="streak-flame" aria-hidden="true">🔥</span><strong>${Number(state.user.dayOfStreak || 0)}</strong><span class="streak-days">дн. подряд</span>`;
+    indicator.hidden = false;
+  }
+
+  function playStreakIntro(update) {
+    if (state.streakIntroActive) return Promise.resolve();
+    state.streakIntroActive = true;
+
+    return new Promise(resolve => {
+      const current = Math.max(1, Number(update.current) || 1);
+      const previous = Math.max(0, Number(update.previous) || 0);
+      const continued = previous > 0 && current === previous + 1;
+      const from = continued ? previous : 0;
+      const overlay = document.createElement('div');
+      overlay.className = 'streak-intro';
+      overlay.innerHTML = `
+        <section class="streak-intro-card" role="status" aria-live="polite">
+          <div class="streak-intro-flame" aria-hidden="true">🔥</div>
+          <h2>${continued ? 'Серия продолжается!' : 'Новая серия!'}</h2>
+          <div class="streak-intro-count"><strong id="streakIntroCount">${from}</strong><span>дней подряд</span></div>
+          <p>${continued ? 'Ещё один день — ещё один шаг к рекорду.' : 'Заходи каждый день, чтобы не потерять серию.'}</p>
+        </section>`;
+      document.body.appendChild(overlay);
+
+      const counter = overlay.querySelector('#streakIntroCount');
+      const startedAt = performance.now();
+      const duration = 850;
+      const animate = now => {
+        const progress = Math.min(1, (now - startedAt) / duration);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        counter.textContent = String(Math.round(from + (current - from) * eased));
+        if (progress < 1) requestAnimationFrame(animate);
+      };
+      requestAnimationFrame(animate);
+
+      window.setTimeout(() => {
+        overlay.classList.add('streak-intro-leave');
+        window.setTimeout(() => {
+          overlay.remove();
+          state.streakIntroActive = false;
+          resolve();
+        }, 260);
+      }, 1450);
+    });
   }
 
   function toast(message) {
@@ -202,6 +276,8 @@
     state.view = 'auth';
     nav.hidden = true;
     headerRight.innerHTML = '';
+    const streakIndicator = document.getElementById('streakIndicator');
+    if (streakIndicator) streakIndicator.hidden = true;
     app.innerHTML = `
       <section class="paper auth-paper">
         <div class="paper-content">
@@ -244,6 +320,12 @@
         const result = await api('/auth/login', { method: 'POST', body: JSON.stringify({ name, password }) });
         setToken(result.token);
         state.user = result.user;
+        if (result.streakUpdated) {
+          state.pendingStreakUpdate = {
+            previous: Number(result.previousStreak || 0),
+            current: Number(result.user?.dayOfStreak || 1)
+          };
+        }
         await afterAuthentication();
       } catch (error) {
         if (error.status === 403 && !error.isBanned) {
@@ -261,6 +343,8 @@
     state.view = 'banned';
     nav.hidden = true;
     headerRight.innerHTML = '';
+    const streakIndicator = document.getElementById('streakIndicator');
+    if (streakIndicator) streakIndicator.hidden = true;
     app.innerHTML = `
       <section class="paper ban-paper"><div class="paper-content">
         <div class="ban-symbol">!</div><h1>Аккаунт заблокирован</h1>
@@ -278,6 +362,12 @@
     await detectKeyboardLayout();
     renderHeader();
     startNoticePolling();
+    if (state.pendingStreakUpdate) {
+      const update = state.pendingStreakUpdate;
+      state.pendingStreakUpdate = null;
+      await playStreakIntro(update);
+    }
+    state.authReady = true;
     if (state.pendingRoomId) {
       const id = state.pendingRoomId;
       state.pendingRoomId = null;
@@ -297,6 +387,7 @@
 
   function renderHeader() {
     const username = state.user?.name || 'Игрок';
+    updateStreakIndicator();
     headerRight.innerHTML = `
       <span class="muted">${esc(username)}</span>
       <button class="icon-btn" id="notificationsButton" title="Уведомления" aria-label="Уведомления">✉<span class="badge-count" id="noticeCount" hidden>0</span></button>
@@ -351,23 +442,45 @@
 
   function hangmanSvg(mistakes) {
     const n = Math.max(0, Math.min(6, Number(mistakes) || 0));
-    const lines = [`<path class="ink-line" d="M65 220 L65 24 M35 220 L110 220"/>`];
-    if (n >= 1) lines.push(`<path class="ink-line" d="M65 24 L300 24 M65 52 L105 24 M300 24 L300 58"/><path class="ink-line" d="M289 58 C289 44 311 44 311 58 C311 70 300 73 300 84"/>`);
-    if (n >= 2 && n < 6) lines.push(`<path class="ink-line" d="M255 218 L300 218 L300 203 L280 203 L280 190"/><path class="ink-line" d="M280 203 L265 203 L265 218"/>`);
-    if (n >= 3) lines.push(`<ellipse class="ink-line" cx="300" cy="143" rx="13" ry="24"/><path class="ink-line" d="M300 164 L276 192 M300 164 L324 192"/>`);
-    if (n >= 4) lines.push(`<path class="ink-line" d="M300 132 L272 151 M300 132 L328 151"/>`);
+    const lines = [
+      `<path class="ink-line" d="M65 220 V24 H300 M35 220 H110"/>`
+    ];
+
+    if (n >= 1) {
+      lines.push(
+        `<path class="ink-line" d="M65 58 L108 24 M300 24 V53"/>`,
+        `<path class="rope-line" d="M300 53 V65 C289 65 287 78 294 85 C297 88 303 88 306 85 C313 78 311 65 300 65"/>`
+      );
+    }
+
+    // A simple wooden stool, removed in the final stage.
+    if (n >= 2 && n < 6) {
+      lines.push(`<path class="ink-line chair-line" d="M272 204 H328 M280 204 L283 227 M320 204 L317 227 M283 218 H317"/>`);
+    }
+
+    if (n >= 3) {
+      lines.push(
+        `<ellipse class="ink-line body-line" cx="300" cy="151" rx="13" ry="22"/>`,
+        `<path class="ink-line" d="M300 171 L281 198 M300 171 L319 198"/>`
+      );
+    }
+    if (n >= 4) {
+      lines.push(`<path class="ink-line" d="M300 140 L274 156 M300 140 L326 156"/>`);
+    }
     if (n >= 5) {
-      lines.push(`<circle class="ink-line" cx="300" cy="98" r="18"/>`);
-      if (n < 6) lines.push(`<path class="face-line" d="M291 101 Q294 97 297 101 M303 101 Q306 97 309 101 M292 108 Q300 118 308 108"/>`);
+      lines.push(`<circle class="ink-line head-line" cx="300" cy="107" r="19"/>`);
+      if (n < 6) {
+        lines.push(`<path class="face-line" d="M292 104 Q294 102 296 104 M304 104 Q306 102 308 104 M293 114 Q300 119 307 114"/>`);
+      }
     }
     if (n >= 6) {
-      lines.push(`<path class="face-line" d="M291 95 L297 101 M297 95 L291 101 M303 95 L309 101 M309 95 L303 101 M292 114 Q300 106 308 114"/>`);
+      lines.push(`<path class="face-line" d="M292 100 L297 105 M297 100 L292 105 M303 100 L308 105 M308 100 L303 105 M293 117 Q300 110 307 117"/>`);
     }
-    return `<svg class="hangman-svg" viewBox="0 0 390 245" role="img" aria-label="Виселица: ${n} ошибок">${lines.join('')}</svg>`;
+
+    return `<svg class="hangman-svg" viewBox="0 0 390 245" role="img" aria-label="Виселица: ${n} из 6 ошибок">${lines.join('')}</svg>`;
   }
 
   function gameMarkup(session, heading, stats, context) {
-    const wrong = (session?.wrongLetters || '').split('').filter(Boolean);
     const display = session?.displayWord || '';
     const complete = session?.status && session.status !== 'Play';
     const stage = session?.mistakesCount || 0;
@@ -380,7 +493,7 @@
     const result = complete ? `<div class="game-result">${session.status === 'Win' ? '✓ Слово отгадано!' : '✕ Попытки закончились.'}</div>` : '';
     const rows = state.keyboardLayout === 'ru' ? RU_ROWS : EN_ROWS;
     const guessed = new Set((session?.guessedLetters || '').toUpperCase().split(''));
-    const wrongSet = new Set(wrong.map(x => x.toUpperCase()));
+    const wrongSet = new Set((session?.wrongLetters || '').toUpperCase().split(''));
     const renderKey = letter => {
       const used = guessed.has(letter);
       const className = used ? (wrongSet.has(letter) ? 'wrong' : 'correct') : '';
@@ -397,9 +510,7 @@
             <div class="row"><span class="status ${statusClass(session?.status)}">${esc(statusLabel(session?.status || 'Play'))}</span>
               <button class="paper-btn" type="button" id="layoutSwitch">${state.keyboardLayout === 'ru' ? 'РУС' : 'ENG'} ⇄</button></div>
           </div>
-          <div class="wrong-area"><span class="wrong-label">Ошибки:</span>${wrong.length ? wrong.map(x => `<span class="wrong-letter">${esc(x)}</span>`).join('') : '<span class="muted">пока нет</span>'}</div>
           <div class="hangman-wrap">${hangmanSvg(stage)}</div>
-          <div class="stats-strip"><span>Ошибки: <strong>${stage} / ${session?.maxMistakes ?? 6}</strong></span><span>Угадано букв: <strong>${guessed.size}</strong></span></div>
           ${result}
           <div class="word-display" aria-label="Загаданное слово">${esc(display)}</div>
           ${dailyStats}
@@ -466,9 +577,9 @@
       <div class="stack">
         <section class="paper panel"><div class="paper-content">
           <div class="section-head"><div><h1>Мои комнаты</h1><p class="muted">Созданные вами комнаты и комнаты, где вы играете гостем.</p></div><button class="paper-btn primary" id="createRoomButton">＋ Создать комнату</button></div>
-          <div class="two-col">
-            <section><div class="section-head"><h2>Я создатель</h2><button class="rules-btn link-btn" id="roomRules"><span>!</span> правила</button></div><div id="createdRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
-            <section><h2>Я гость</h2><div id="guestRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
+          <div class="two-col rooms-columns">
+            <section class="rooms-column"><div class="room-column-head"><h2>Я создатель</h2><button class="rules-btn link-btn" id="roomRules"><span>!</span> правила</button></div><div id="createdRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
+            <section class="rooms-column"><div class="room-column-head"><h2>Я гость</h2><span class="room-head-spacer" aria-hidden="true"></span></div><div id="guestRooms" class="stack"><p class="muted">Загружаем…</p></div></section>
           </div>
         </div></section>
       </div>`;

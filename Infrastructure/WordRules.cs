@@ -23,7 +23,6 @@ public static class WordRules
         if (!normalized.Any(IsGuessableLetter))
             throw new RequestValidationException("В слове должна быть хотя бы одна русская или английская буква.");
 
-        // Deliberately no application-level maximum length: anime titles can be long.
         return normalized;
     }
 }

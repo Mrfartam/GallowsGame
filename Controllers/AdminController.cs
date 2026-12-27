@@ -7,6 +7,7 @@ using GallowsGame.DTOs;
 using GallowsGame.Infrastructure;
 using GallowsGame.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
 namespace GallowsGame.Controllers;
@@ -84,6 +85,13 @@ public class AdminController(IAdminService adminService, IGallowsGameService gam
     [HttpPut("users/{userId:int}/role")]
     public async Task<IActionResult> SetUserRole(int userId, [FromBody] SetRoleDTO dto)
     {
+        var curUserId = GetCurrentUserId();
+        if (curUserId == userId)
+            return BadRequest(new
+            {
+                Message = "Вы не можете изменить собственную роль."
+            });
+
         await adminService.SetUserRoleAsync(userId, dto.Role);
         return Ok(new { Message = "Роль пользователя обновлена." });
     }
@@ -91,6 +99,13 @@ public class AdminController(IAdminService adminService, IGallowsGameService gam
     [HttpPut("users/{userId:int}/ban")]
     public async Task<IActionResult> SetUserBanState(int userId, [FromBody] BanDTO dto)
     {
+        var curUserId = GetCurrentUserId();
+        if (curUserId == userId)
+            return BadRequest(new
+            {
+                Message = "Вы не можете заблокировать самого себя."
+            });
+
         await adminService.SetUserBanStateAsync(userId, dto.ReasonForBan, dto.IsBanned);
         return Ok(new { Message = dto.IsBanned ? "Пользователь заблокирован." : "Пользователь разблокирован." });
     }
