@@ -9,3 +9,7 @@
 secrets/*
 !secrets/README.md
 *.csproj.user
+CHANGES_RU.md
+CHANGES_RU_v5.md
+DOCKER_EF_FIX.md
+KAFKA_REMOVAL_RU.md

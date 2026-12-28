@@ -84,7 +84,17 @@
       const a = (map.get('KeyA') || '').toLocaleLowerCase('ru-RU');
       if (q === 'й' || a === 'ф') state.keyboardLayout = 'ru';
       else if (q === 'q' || q) state.keyboardLayout = 'en';
-    } catch { /* The browser may not expose keyboard layout information. */ }
+    } catch { /* LayoutMap доступен не во всех браузерах. */ }
+  }
+
+  function syncKeyboardLayoutFromKey(key) {
+    if (!key || key.length !== 1) return false;
+    const nextLayout = /[А-Яа-яЁё]/u.test(key) ? 'ru' : /[A-Za-z]/u.test(key) ? 'en' : null;
+    if (!nextLayout || nextLayout === state.keyboardLayout) return false;
+    state.keyboardLayout = nextLayout;
+    if (state.view === 'daily') renderDailyGame();
+    else if (state.view === 'room' && state.room && !state.room.isCreator) renderRoomGame();
+    return true;
   }
 
   function tokenExpired(token) {
@@ -546,8 +556,11 @@
       </div>` : '';
     const result = complete ? `<div class="game-result">${session.status === 'Win' ? '✓ Слово отгадано!' : '✕ Попытки закончились.'}</div>` : '';
     const rows = state.keyboardLayout === 'ru' ? RU_ROWS : EN_ROWS;
-    const guessed = new Set((session?.guessedLetters || '').toUpperCase().split(''));
-    const wrongSet = new Set((session?.wrongLetters || '').toUpperCase().split(''));
+    const guessed = new Set([
+      ...String(session?.guessedLetters || '').toLocaleUpperCase('ru-RU'),
+      ...String(session?.wrongLetters || '').toLocaleUpperCase('ru-RU')
+    ]);
+    const wrongSet = new Set(String(session?.wrongLetters || '').toLocaleUpperCase('ru-RU'));
     const renderKey = letter => {
       const used = guessed.has(letter);
       const className = used ? (wrongSet.has(letter) ? 'wrong' : 'correct') : '';
@@ -596,6 +609,12 @@
     if (state.busy) return;
     const session = context === 'daily' ? state.dailySession : state.room?.session;
     if (!session || session.status !== 'Play') return;
+    letter = String(letter || '').toLocaleUpperCase('ru-RU');
+    const alreadyGuessed = new Set([
+      ...String(session.guessedLetters || '').toLocaleUpperCase('ru-RU'),
+      ...String(session.wrongLetters || '').toLocaleUpperCase('ru-RU')
+    ]);
+    if (alreadyGuessed.has(letter)) return;
     state.busy = true;
     document.querySelectorAll('[data-letter]').forEach(b => b.disabled = true);
     try {
@@ -1174,16 +1193,25 @@ ONE PIECE
   document.addEventListener('keydown', event => {
     if (isTouchDevice() || event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.target && /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)) return;
-    if (event.key && event.key.length === 1 && /[A-Za-zА-Яа-яЁё]/u.test(event.key)) {
-      const context = state.view === 'daily' ? 'daily' : state.view === 'room' && state.room && !state.room.isCreator ? 'room' : null;
-      if (context) {
-        const session = context === 'daily' ? state.dailySession : state.room.session;
-        if (session?.status === 'Play') {
-          event.preventDefault();
-          submitGuess(event.key.toLocaleUpperCase('ru-RU'), context);
-        }
-      }
-    }
+    if (!event.key || event.key.length !== 1 || !/[A-Za-zА-Яа-яЁё]/u.test(event.key)) return;
+
+    const context = state.view === 'daily' ? 'daily' : state.view === 'room' && state.room && !state.room.isCreator ? 'room' : null;
+    if (!context) return;
+    const session = context === 'daily' ? state.dailySession : state.room.session;
+    if (session?.status !== 'Play') return;
+
+    event.preventDefault();
+    // KeyboardEvent.key содержит символ активной системной раскладки.
+    // Синхронизируем экранную клавиатуру с ней, даже если браузер не поддерживает layoutchange.
+    syncKeyboardLayoutFromKey(event.key);
+
+    const letter = event.key.toLocaleUpperCase('ru-RU');
+    const alreadyGuessed = new Set([
+      ...String(session.guessedLetters || '').toLocaleUpperCase('ru-RU'),
+      ...String(session.wrongLetters || '').toLocaleUpperCase('ru-RU')
+    ]);
+    if (alreadyGuessed.has(letter)) return;
+    submitGuess(letter, context);
   });
 
   async function boot() {
