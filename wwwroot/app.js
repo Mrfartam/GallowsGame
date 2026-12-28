@@ -40,6 +40,31 @@
     return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
 
+  // Admin-only spoiler protection. The word is already present in the API response;
+  // this deliberately controls presentation only and is reset whenever a view is rendered.
+  function adminSecretWord(word, extraClass = '') {
+    return `<span class="admin-secret ${extraClass}"><span class="admin-secret-value" data-secret-value="${esc(word)}">••••••••</span><button class="admin-secret-toggle" type="button" data-secret-toggle aria-label="Показать загаданное слово" title="Показать слово"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></span>`;
+  }
+
+  function bindAdminSecretToggles(root = app) {
+    root.querySelectorAll('[data-secret-toggle]').forEach(button => {
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const wrapper = button.closest('.admin-secret');
+        const value = wrapper?.querySelector('[data-secret-value]');
+        if (!value) return;
+        const revealed = wrapper.classList.toggle('is-revealed');
+        value.textContent = revealed ? value.dataset.secretValue : '••••••••';
+        button.setAttribute('aria-label', revealed ? 'Скрыть загаданное слово' : 'Показать загаданное слово');
+        button.title = revealed ? 'Скрыть слово' : 'Показать слово';
+        button.innerHTML = revealed
+          ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.7 15.7 0 0 1-3.1 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>'
+          : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+      });
+    });
+  }
+
   function decodeJwt(token) {
     try {
       const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
@@ -625,17 +650,21 @@
       const guestHost = document.getElementById('guestRooms');
       createdHost.innerHTML = created.length ? created.map(room => `
         <article class="paper room-card" data-open-room="${room.roomId}"><div class="paper-content">
-          <div class="room-word">${esc(room.displayWord)}</div><div class="room-meta"><span>Гостей: ${room.guestCount}</span><span>${formatDate(room.createdAtUtc)}</span></div>
+          <div class="room-word">${state.user?.role === 'Admin' ? adminSecretWord(room.displayWord) : esc(room.displayWord)}</div><div class="room-meta"><span>Гостей: ${room.guestCount}</span><span>${formatDate(room.createdAtUtc)}</span></div>
           <div class="row" style="margin-top:10px"><button class="link-btn" data-copy-room="${room.roomId}">Скопировать приглашение</button><span class="muted small">Открыть комнату →</span></div>
         </div></article>`).join('') : '<div class="empty">Вы пока не создали ни одной комнаты.</div>';
       guestHost.innerHTML = guest.length ? guest.map(room => `
         <article class="paper room-card" data-open-room="${room.roomId}"><div class="paper-content">
-          <div class="room-word">${esc(room.displayWord)}</div><div class="room-meta"><span class="status ${statusClass(room.status)}">${esc(statusLabel(room.status || 'Play'))}</span><span>Ошибок: ${room.mistakesCount ?? 0}/${room.maxMistakes ?? 6}</span></div>
+          <div class="room-word">${state.user?.role === 'Admin' ? adminSecretWord(room.displayWord) : esc(room.displayWord)}</div><div class="room-meta"><span class="status ${statusClass(room.status)}">${esc(statusLabel(room.status || 'Play'))}</span><span>Ошибок: ${room.mistakesCount ?? 0}/${room.maxMistakes ?? 6}</span></div>
           <div class="room-meta"><span>Введено: ${esc(room.guessedLetters || '—')}</span><span>Ошибки: <span class="wrong-inline">${esc(room.wrongLetters || '—')}</span></span></div>
           <div class="room-meta">Нажмите, чтобы продолжить →</div>
         </div></article>`).join('') : '<div class="empty">Вы пока не присоединились ни к одной комнате.</div>';
+      if (state.user?.role === 'Admin') {
+        bindAdminSecretToggles(createdHost);
+        bindAdminSecretToggles(guestHost);
+      }
       document.querySelectorAll('[data-open-room]').forEach(card => card.addEventListener('click', e => {
-        if (e.target.closest('[data-copy-room]')) return;
+        if (e.target.closest('[data-copy-room], [data-secret-toggle]')) return;
         openRoom(card.dataset.openRoom);
       }));
       document.querySelectorAll('[data-copy-room]').forEach(button => button.addEventListener('click', e => {
@@ -748,7 +777,7 @@
       const guests = room.guests || [];
       app.innerHTML = `
         <section class="paper panel"><div class="paper-content">
-          <div class="section-head"><div><p class="muted small">Вы создатель комнаты</p><h1>${esc(room.displayWord)}</h1><p class="muted">Вы наблюдаете за гостями. Ваша игровая сессия не создаётся.</p></div><span class="status">Гостей: ${room.guestCount}</span></div>
+          <div class="section-head"><div><p class="muted small">Вы создатель комнаты</p><h1>${state.user?.role === 'Admin' ? adminSecretWord(room.displayWord) : esc(room.displayWord)}</h1><p class="muted">Вы наблюдаете за гостями. Ваша игровая сессия не создаётся.</p></div><span class="status">Гостей: ${room.guestCount}</span></div>
           <div class="row"><button class="paper-btn" id="copyCurrentInvite">Скопировать приглашение</button><button class="paper-btn" id="backRooms">К моим комнатам</button><button class="paper-btn danger" id="deleteOwnRoom">Удалить комнату</button></div>
           <hr class="dashed"><h2>Прогресс гостей</h2>
           <div class="guest-list">${guests.length ? guests.map(renderGuestCard).join('') : '<div class="empty">Пока никто не присоединился. Отправьте друзьям ссылку-приглашение.</div>'}</div>
@@ -1019,7 +1048,8 @@ ONE PIECE
       host.querySelectorAll('[data-admin-user]').forEach(card => card.addEventListener('click', () => openAdminUser(Number(card.dataset.adminUser))));
     } else {
       host.innerHTML = data.items.length ? `<div class="stack">${data.items.map(r => `
-        <article class="paper list-card" data-admin-room="${r.id}"><div class="paper-content"><div class="room-word">${esc(r.word)}</div><div class="room-meta"><span>Создатель: ${esc(r.creator.name)}</span><span>Гостей: ${r.guestCount}</span><span>${formatDate(r.createdAtUtc)}</span></div></div></article>`).join('')}</div>` : '<div class="empty">Комнат нет.</div>';
+        <article class="paper list-card" data-admin-room="${r.id}"><div class="paper-content"><div class="room-word">${adminSecretWord(r.word)}</div><div class="room-meta"><span>Создатель: ${esc(r.creator.name)}</span><span>Гостей: ${r.guestCount}</span><span>${formatDate(r.createdAtUtc)}</span></div></div></article>`).join('')}</div>` : '<div class="empty">Комнат нет.</div>';
+      bindAdminSecretToggles(host);
       host.querySelectorAll('[data-admin-room]').forEach(card => card.addEventListener('click', () => openAdminRoom(card.dataset.adminRoom)));
     }
     host.insertAdjacentHTML('beforeend', `<div class="pagination"><button class="paper-btn" id="prevPage" ${data.page<=1?'disabled':''}>← Назад</button><span>Страница ${data.page} из ${Math.max(1,data.totalPages)} · записей: ${data.totalCount}</span><button class="paper-btn" id="nextPage" ${data.page>=data.totalPages?'disabled':''}>Вперёд →</button></div>`);
@@ -1055,6 +1085,7 @@ ONE PIECE
         <hr class="dashed"><h2>Комнаты, где пользователь гость (${data.guestRooms.length})</h2><div class="stack" id="userGuestRooms">${renderUserRoomList(data.guestRooms, true)}</div>
       </div></section>`;
     document.getElementById('adminBack').addEventListener('click', goAdminBack);
+    bindAdminSecretToggles(app);
     document.querySelectorAll('[data-open-admin-room]').forEach(el => el.addEventListener('click', () => openAdminRoom(el.dataset.openAdminRoom, true, () => openAdminUser(u.id, false))));
     document.getElementById('toggleRole').addEventListener('click', () => changeUserRole(u));
     document.getElementById('toggleBan').addEventListener('click', () => changeBan(u));
@@ -1062,7 +1093,7 @@ ONE PIECE
 
   function renderUserRoomList(rooms, isGuest = false) {
     if (!rooms.length) return '<div class="empty">Нет комнат.</div>';
-    return rooms.map(r => `<article class="guest-card" data-open-admin-room="${r.roomId}"><div class="guest-title"><strong class="room-word" style="font-size:22px">${esc(r.displayWord)}</strong><span class="status ${statusClass(r.status)}">${r.status ? esc(statusLabel(r.status)) : (isGuest ? 'Гость' : 'Создатель')}</span></div><div class="room-meta"><span>Гостей: ${r.guestCount}</span>${r.status ? `<span>Ошибок: ${r.mistakesCount ?? 0}/${r.maxMistakes ?? 6}</span>` : ''}<span>${formatDate(r.createdAtUtc)}</span></div>${r.status ? `<div class="room-meta"><span>Введено: ${esc(r.guessedLetters || '—')}</span><span>Ошибки: <span class="wrong-inline">${esc(r.wrongLetters || '—')}</span></span></div>` : ''}<p class="muted small">Открыть комнату →</p></article>`).join('');
+    return rooms.map(r => `<article class="guest-card" data-open-admin-room="${r.roomId}"><div class="guest-title"><strong class="room-word" style="font-size:22px">${adminSecretWord(r.displayWord)}</strong><span class="status ${statusClass(r.status)}">${r.status ? esc(statusLabel(r.status)) : (isGuest ? 'Гость' : 'Создатель')}</span></div><div class="room-meta"><span>Гостей: ${r.guestCount}</span>${r.status ? `<span>Ошибок: ${r.mistakesCount ?? 0}/${r.maxMistakes ?? 6}</span>` : ''}<span>${formatDate(r.createdAtUtc)}</span></div>${r.status ? `<div class="room-meta"><span>Введено: ${esc(r.guessedLetters || '—')}</span><span>Ошибки: <span class="wrong-inline">${esc(r.wrongLetters || '—')}</span></span></div>` : ''}<p class="muted small">Открыть комнату →</p></article>`).join('');
   }
 
   async function changeUserRole(user) {
@@ -1109,10 +1140,11 @@ ONE PIECE
     state.currentAdminRoomId = room.roomId;
     app.innerHTML = `
       <section class="paper panel"><div class="paper-content">
-        <div class="section-head"><div><button class="link-btn" id="adminBack">← Назад</button><h1>${esc(room.displayWord)}</h1><p class="muted">Комната · ${esc(room.roomId)} · ${formatDate(room.createdAtUtc)}</p></div><button class="paper-btn danger" id="adminDeleteRoom">Удалить комнату</button></div>
+        <div class="section-head"><div><button class="link-btn" id="adminBack">← Назад</button><h1>${adminSecretWord(room.displayWord)}</h1><p class="muted">Комната · ${esc(room.roomId)} · ${formatDate(room.createdAtUtc)}</p></div><button class="paper-btn danger" id="adminDeleteRoom">Удалить комнату</button></div>
         <div class="alert-note"><strong>Создатель:</strong> <button class="link-btn" id="creatorLink">${esc(room.creator.name)}</button> · ID ${room.creator.id} · ${esc(room.creator.role)}${room.creator.isBanned?' · заблокирован':''}</div>
-        <hr class="dashed"><h2>Гости (${room.guestCount})</h2><div class="guest-list">${room.guests.length ? room.guests.map(g => `<article class="guest-card"><div class="guest-title"><button class="link-btn" data-admin-guest="${g.userId}">${esc(g.name)}</button><span class="status ${statusClass(g.session?.status)}">${esc(g.session ? statusLabel(g.session.status) : 'Не начал')}</span></div>${g.session ? `<div class="room-word" style="font-size:22px;margin-top:6px">${esc(g.session.displayWord)}</div><div class="room-meta"><span>Ошибок: ${g.session.mistakesCount}/${g.session.maxMistakes}</span><span>Угадано: ${esc(g.session.guessedLetters || '—')}</span><span>Ошибки: ${esc(g.session.wrongLetters || '—')}</span></div>` : '<p class="muted small">Сессия не создана.</p>'}</article>`).join('') : '<div class="empty">Гостей пока нет.</div>'}</div>
+        <hr class="dashed"><h2>Гости (${room.guestCount})</h2><div class="guest-list">${room.guests.length ? room.guests.map(g => `<article class="guest-card"><div class="guest-title"><button class="link-btn" data-admin-guest="${g.userId}">${esc(g.name)}</button><span class="status ${statusClass(g.session?.status)}">${esc(g.session ? statusLabel(g.session.status) : 'Не начал')}</span></div>${g.session ? `<div class="room-word" style="font-size:22px;margin-top:6px">${adminSecretWord(g.session.displayWord)}</div><div class="room-meta"><span>Ошибок: ${g.session.mistakesCount}/${g.session.maxMistakes}</span><span>Угадано: ${esc(g.session.guessedLetters || '—')}</span><span>Ошибки: ${esc(g.session.wrongLetters || '—')}</span></div>` : '<p class="muted small">Сессия не создана.</p>'}</article>`).join('') : '<div class="empty">Гостей пока нет.</div>'}</div>
       </div></section>`;
+    bindAdminSecretToggles(app);
     document.getElementById('adminBack').addEventListener('click', goAdminBack);
     document.getElementById('creatorLink').addEventListener('click', () => openAdminUser(room.creator.id, true, () => openAdminRoom(room.roomId, false)));
     document.querySelectorAll('[data-admin-guest]').forEach(b => b.addEventListener('click', () => openAdminUser(Number(b.dataset.adminGuest), true, () => openAdminRoom(room.roomId, false))));

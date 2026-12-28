@@ -1,36 +1,36 @@
 # GallowsGame
 
-GallowsGame is an ASP.NET Core 10 game application with a static frontend and PostgreSQL.
+GallowsGame — игровое приложение на ASP.NET Core 10 со статическим фронтендом, PostgreSQL и Kafka.
 
-## Game rules represented by the backend
+## Игровые правила, реализованные на backend
 
-### Daily challenge
+### Ежедневное задание
 
-- `POST /api/game/daily/session` creates today's UTC challenge if necessary and returns the current user's existing session or creates a new one.
-- Everyone receives the same challenge word for the UTC date; every user has a separate attempt.
-- A guess response includes daily statistics. The frontend should show the result and statistics when `Session.Status` becomes `Win` or `Fail`.
-- Daily words are taken from valid imported dictionary entries (`IsCustomWord = false`, with at least one Cyrillic or Latin letter and no control characters). Once every valid dictionary word has been used, the cycle is reset.
+- `POST /api/game/daily/session` создаёт сегодняшнее задание по дате UTC, если оно ещё не создано, и возвращает существующую сессию текущего пользователя либо создаёт новую.
+- Все пользователи получают одно и то же слово на текущую дату UTC; у каждого пользователя отдельная попытка.
+- Ответ на угадывание содержит ежедневную статистику. Фронтенд должен показывать результат и статистику, когда `Session.Status` принимает значение `Win` или `Fail`.
+- Ежедневные слова выбираются из корректных импортированных записей словаря (`IsCustomWord = false`): в них должна быть хотя бы одна кириллическая или латинская буква, управляющие символы не допускаются. Когда все подходящие слова использованы, цикл начинается заново.
 
-### Rooms
+### Комнаты
 
-- A room creator supplies the title. The server stores its uppercase invariant form and returns a GUID.
-- A title may be any length. It must contain at least one Latin or Cyrillic letter; control characters are rejected. Case is normalized to uppercase, while spaces, punctuation, digits and symbols are retained and displayed without guessing.
-- The creator is an observer and cannot join their own room as a player. The creator's room view lists every guest; a legacy membership without a session is represented with `session: null` until that guest opens the invite link again.
-- A shareable invite URL is `https://your-host/room/{roomId}`. The server redirects it to the frontend with the GUID as a pending room ID. After authentication, the frontend opens `GET /api/game/rooms/{roomId}`.
-- Opening `GET /api/game/rooms/{roomId}` is idempotent and performs the invite flow: the creator sees the room and guest progress; any other authenticated user is automatically added as a guest and receives their own persistent game session. `POST /api/game/rooms/{roomId}/join` remains available for explicit join/resume calls.
-- A guest can pause simply by stopping requests and resume from the guest-only list `GET /api/game/rooms` or by opening the invite URL again. The guest list returns the masked word, status, mistakes, guessed letters and wrong letters. Creators can open their own rooms from `GET /api/game/rooms/created`, copy the same invitation URL again, and observe guest progress. Each guest's progress is independent.
-- When a guest wins or loses, the whole title is returned. The creator can inspect each guest's letters, mistakes and status through `GET /api/game/rooms/{roomId}`.
-- Room deletion creates persistent notices for affected participants. The frontend should request `GET /api/game/room-deletion-notices` on login/startup and poll it while active if it should show deletion while the user is already online. A notice is marked read with `POST /api/game/room-deletion-notices/{noticeId}/acknowledge`.
-- The API performs basic title validation, not automatic profanity moderation. Admins review the paginated room list and delete inappropriate rooms manually.
+- Создатель комнаты задаёт загаданное слово. Сервер сохраняет его в верхнем регистре с использованием инвариантных правил преобразования и возвращает GUID.
+- Слово может иметь любую длину. Оно должно содержать хотя бы одну латинскую или кириллическую букву; управляющие символы запрещены. Регистр нормализуется до верхнего, а пробелы, пунктуация, цифры и символы сохраняются и отображаются без необходимости угадывать их.
+- Создатель комнаты выступает наблюдателем и не может присоединиться к собственной комнате в качестве игрока. В представлении комнаты создателя перечислены все гости; устаревшее членство без игровой сессии отображается как `session: null`, пока гость снова не откроет ссылку-приглашение.
+- Ссылка-приглашение имеет вид `https://your-host/room/{roomId}`. Сервер перенаправляет её на фронтенд, передавая GUID как ожидающий идентификатор комнаты. После авторизации фронтенд обращается к `GET /api/game/rooms/{roomId}`.
+- Открытие `GET /api/game/rooms/{roomId}` идемпотентно и выполняет логику приглашения: создатель видит комнату и прогресс гостей; любой другой авторизованный пользователь автоматически добавляется в комнату как гость и получает собственную сохраняемую игровую сессию. `POST /api/game/rooms/{roomId}/join` также доступен для явного присоединения или возобновления игры.
+- Гость может приостановить игру, просто прекратив отправлять запросы, а затем продолжить её из списка комнат, в которых он играет как гость (`GET /api/game/rooms`), либо повторно открыв ссылку-приглашение. Список гостевых комнат возвращает замаскированное слово, статус, количество ошибок, угаданные и ошибочные буквы. Создатель может открыть собственные комнаты через `GET /api/game/rooms/created`, повторно скопировать ссылку-приглашение и наблюдать за прогрессом гостей. Прогресс каждого гостя независим.
+- После победы или поражения гостя сервер возвращает слово целиком. Создатель может просматривать буквы, количество ошибок и статус каждого гостя через `GET /api/game/rooms/{roomId}`.
+- При удалении комнаты затронутым участникам создаются постоянные уведомления. Фронтенд должен запрашивать `GET /api/game/room-deletion-notices` при входе или запуске приложения и периодически проверять уведомления, пока пользователь находится на сайте. Уведомление помечается прочитанным через `POST /api/game/room-deletion-notices/{noticeId}/acknowledge`.
+- API выполняет базовую проверку загаданного слова, но не осуществляет автоматическую модерацию ненормативной лексики. Администраторы проверяют список комнат с пагинацией и вручную удаляют неподходящие комнаты.
 
-All titles and guessed letters are normalized with invariant uppercase. Letter guesses are case-insensitive. Only Latin A-Z and Cyrillic А-Я/Ё are guessable; all other characters are immediately visible.
+Все слова и вводимые буквы нормализуются в верхний регистр с использованием инвариантных правил. Регистр при угадывании не учитывается. Угадывать можно только латинские A-Z и кириллические А-Я/Ё; все остальные символы сразу отображаются.
 
-## Docker deployment (Linux VPS)
+## Развёртывание через Docker (Linux VPS)
 
-Requirements: Docker Engine 20.10.4 or newer and the Docker Compose V2 plugin. 
+Требования: Docker Engine версии 20.10.4 или новее и плагин Docker Compose V2. Образ Kafka запускается с UID 1000; сервис `kafka-data-init` подготавливает именованный том для Kafka до запуска брокера.
 
-1. Copy `.env.example` to `.env` and set `ADMIN_LOGIN`.
-2. Create secrets:
+1. Скопируйте `.env.example` в `.env` и задайте `ADMIN_LOGIN`.
+2. Создайте секреты:
 
    ```bash
    mkdir -p secrets
@@ -42,19 +42,18 @@ Requirements: Docker Engine 20.10.4 or newer and the Docker Compose V2 plugin.
    chmod 444 secrets/*.txt
    ```
 
-   Keep the `secrets` directory owned by the account that runs Docker. The directory is private on the host; the files are made readable to the non-root API process inside its container. Do not commit `.env` or `secrets/`.
+   Каталог `secrets` должен принадлежать учётной записи, от имени которой запускается Docker. На хосте каталог закрыт от постороннего доступа; внутри контейнера файлы доступны для чтения процессу API, работающему не от root. Не добавляйте `.env` и `secrets/` в Git.
 
-3. Validate configuration and start:
+3. Проверьте конфигурацию и запустите приложение:
 
    ```bash
    docker compose config
    docker compose up -d --build
    ```
 
-4. The API listens inside the container on port 8080. By default Compose binds it to `127.0.0.1:8080` on the VPS. Put Nginx/Caddy or another TLS reverse proxy in front of it. To bind another host address, set `API_BIND_ADDRESS` in `.env`; do not expose plain HTTP publicly.
+4. API прослушивает порт 8080 внутри контейнера. По умолчанию Compose публикует его на VPS только по адресу `127.0.0.1:8080`. Настройте перед ним Nginx/Caddy или другой reverse proxy с TLS. Чтобы привязать API к другому адресу хоста, задайте `API_BIND_ADDRESS` в `.env`; не публикуйте обычный HTTP в открытый интернет.
 
-
-If the API image is updated (for example, to add a missing native runtime library), rebuild it without cache and recreate only the API container:
+Если образ API обновлён (например, чтобы добавить отсутствующую системную библиотеку), пересоберите его без кеша и пересоздайте только контейнер API:
 
 ```bash
 docker compose build --no-cache --pull api
@@ -62,111 +61,110 @@ docker compose up -d --force-recreate api
 docker compose logs -f --tail=100 api
 ```
 
-Do not run `docker compose down -v` during an application update: it removes the PostgreSQL volume.
+Не выполняйте `docker compose down -v` при обновлении приложения: эта команда удаляет именованные тома базы данных и Kafka.
 
-The API applies EF Core migrations during startup and creates the initial administrator if `ADMIN_LOGIN` and the admin password secret are configured and no account with that normalized name exists. An existing account is never overwritten or silently promoted; choose an unused `ADMIN_LOGIN` on first deployment. The initial admin is created only once; changing `admin_password.txt` later does not reset an existing database account. Change account data through the application or directly in the database as appropriate.
+API применяет миграции EF Core при запуске и создаёт первоначального администратора, если настроены `ADMIN_LOGIN` и файл с секретом пароля администратора, а в базе ещё нет аккаунта с таким нормализованным именем. Существующая учётная запись не перезаписывается и не получает права администратора автоматически; при первом развёртывании выберите ещё не занятое значение `ADMIN_LOGIN`. Первоначальный администратор создаётся только один раз: последующее изменение `admin_password.txt` не сбрасывает пароль уже существующей учётной записи в базе. Изменяйте данные аккаунта через приложение или напрямую в базе, если это необходимо.
 
-Before applying this version to an existing database, check for values that would prevent the new unique indexes from being created:
+Перед применением этой версии к существующей базе проверьте, нет ли данных, которые помешают созданию новых уникальных индексов:
 
 ```sql
--- User names that collide after case normalization:
+-- Имена пользователей, совпадающие после нормализации регистра:
 SELECT upper("Name") AS normalized_name, count(*)
 FROM "Users"
 GROUP BY upper("Name")
 HAVING count(*) > 1;
 
--- Multiple daily challenge rows for the same date:
+-- Несколько ежедневных заданий на одну дату:
 SELECT "Date", count(*)
 FROM "Challenges"
 GROUP BY "Date"
 HAVING count(*) > 1;
 
--- Game sessions whose user no longer exists (the new migration adds this FK):
+-- Игровые сессии, для которых больше не существует пользователя:
 SELECT gs."Id", gs."UserId"
 FROM "GameSessions" gs
 LEFT JOIN "Users" u ON u."Id" = gs."UserId"
 WHERE u."Id" IS NULL;
 
--- Game sessions whose word no longer exists (the new migration adds this FK):
+-- Игровые сессии, для которых больше не существует слова:
 SELECT gs."Id", gs."WordId"
 FROM "GameSessions" gs
 LEFT JOIN "Words" w ON w."Id" = gs."WordId"
 WHERE w."Id" IS NULL;
 
--- Unexpected legacy roles to review before migration:
+-- Неожиданные устаревшие значения ролей:
 SELECT DISTINCT "Role"
 FROM "Users"
 WHERE "Role" NOT IN ('Admin', 'User', 'Banned');
 ```
 
-Resolve any returned duplicates and orphaned references before starting the new API. Map any unexpected legacy role values to `User` or `Admin` deliberately before migration. The migration converts legacy `Role = 'Banned'` users to `Role = 'User', IsBanned = true`. Older room sessions did not contain a `RoomId`, so they cannot be reliably assigned to rooms when multiple rooms share a word. All legacy non-daily sessions with no `RoomId` are preserved but are not linked to the new room flow. Existing guest memberships are retained; when a guest opens a room again, the join endpoint creates their new room-specific session. This means their old, unlinked attempt is not resumed automatically.
+Устраните найденные дубликаты и ссылки на отсутствующие записи до запуска новой версии API. Неожиданные старые значения ролей заранее осознанно замените на `User` или `Admin`. Миграция преобразует пользователей со старым `Role = 'Banned'` в `Role = 'User', IsBanned = true`. В старых комнатных сессиях не было `RoomId`, поэтому их нельзя надёжно привязать к комнатам, если несколько комнат используют одно слово. Все старые сессии, не относящиеся к ежедневным заданиям и не имеющие `RoomId`, сохраняются, но не связываются с новым механизмом комнат. Существующее членство гостей в комнатах сохраняется; когда гость повторно открывает комнату, endpoint присоединения создаёт для него новую сессию, связанную с этой комнатой. Старая, не привязанная к комнате попытка автоматически не возобновляется.
 
-Only the API is published. PostgreSQL stay on a private Docker bridge network. Back up the `postgres_data` volume. This is a single-node deployment, not a high-availability setup.
+Публикуется только API. PostgreSQL и Kafka остаются во внутренней Docker bridge-сети. Создавайте резервные копии томов `postgres_data` и `kafka_data`. Это конфигурация с одним узлом, а не отказоустойчивая высокодоступная система.
 
-## Persistence
+## Kafka и хранение данных
 
-PostgreSQL is the only persistence service and the source of truth for users, rooms, daily challenges, game sessions and room-deletion notices. Game state is read and updated directly through the API and PostgreSQL. There is no message broker, background event publisher, or secondary session-state store.
+PostgreSQL является основным источником данных для пользователей, комнат, ежедневных заданий и игровых сессий. Каждое изменение сессии сохраняется вместе с записью Outbox в одной транзакции PostgreSQL. `OutboxPublisherWorker` передаёт подтверждённые снимки в compacted-топик `gallows-session-state`. При удалении комнаты для принадлежащих ей сессий отправляются Kafka tombstone-сообщения. Kafka не передаёт данные обратно в основную базу, поэтому старый снимок не может перезаписать более новое состояние PostgreSQL.
 
-## API contract
+## Контракт API
 
-All routes below require `Authorization: Bearer <token>` unless marked public. JSON property names are camel-cased by ASP.NET Core's default serializer.
+Все перечисленные ниже маршруты требуют заголовок `Authorization: Bearer <token>`, если явно не указано обратное. Имена свойств JSON преобразуются ASP.NET Core в camelCase стандартным сериализатором.
 
-### Authentication
+### Авторизация
 
-| Method | Route | Purpose |
+| Метод | Маршрут | Назначение |
 |---|---|---|
-| POST | `/api/auth/register` | Public registration: `{ "name": "Player", "password": "..." }` |
-| POST | `/api/auth/login` | Public login; returns `{ token, user }` |
-| GET | `/api/auth/me` | Current account, role, ban flag, UTC streak/date |
+| POST | `/api/auth/register` | Публичная регистрация: `{ "name": "Player", "password": "..." }` |
+| POST | `/api/auth/login` | Публичный вход; возвращает `{ token, user }` |
+| GET | `/api/auth/me` | Текущая учётная запись, роль, признак блокировки, стрик и дата по UTC |
 
-Usernames preserve their entered spelling, but uniqueness/login use an invariant uppercase copy. New usernames may contain Unicode letters, combining marks, digits, dot, underscore and hyphen; whitespace and emoji are rejected. Passwords must contain at least 8 characters and no more than 72 UTF-8 bytes (BCrypt input limit). Registration does not count as a login streak day; the streak starts at 1 on the first successful login. Login normalization does not re-validate the new-name character rules, so existing accounts created under older rules can still sign in.
+Имена пользователей сохраняют исходное написание, но уникальность и вход проверяются по копии, нормализованной в верхний регистр с инвариантными правилами. Новые имена могут содержать Unicode-буквы, комбинируемые знаки, цифры, точку, подчёркивание и дефис; пробелы и эмодзи запрещены. Пароль должен содержать не менее 8 символов и не более 72 байт в UTF-8 (ограничение входных данных BCrypt). Регистрация не засчитывается как день входа: стрик начинается с 1 при первом успешном входе. Нормализация имени при входе не повторно проверяет правила допустимых символов для нового имени, поэтому существующие аккаунты, созданные по старым правилам, по-прежнему могут авторизоваться.
 
-### Gameplay
+### Игровой процесс
 
-| Method | Route | Purpose |
+| Метод | Маршрут | Назначение |
 |---|---|---|
-| POST | `/api/game/daily/session` | Get or create today's daily session and statistics |
-| GET | `/api/game/daily/stats/{challengeId}` | Current statistics for a challenge |
-| GET | `/api/game/sessions/{sessionId}` | Get the caller's session |
-| POST | `/api/game/sessions/{sessionId}/guesses` | Guess one letter: `{ "letter": "А" }` |
-| POST | `/api/game/rooms` | Create a room: `{ "word": "TITLE" }`; returns `roomId` |
-| POST | `/api/game/rooms/{roomId}/join` | Join/resume a room and get the caller's session |
-| GET | `/api/game/rooms/{roomId}` | Opens invite: creator sees guest statuses; everyone else is automatically joined and sees their own game state |
-| GET | `/api/game/rooms` | Guest-only list of rooms the caller has joined, for resuming play |
-| GET | `/api/game/rooms/created` | Rooms created by the caller, including guest count and word |
-| DELETE | `/api/game/rooms/{roomId}` | Creator deletes own room; admin may delete any room |
-| GET | `/api/game/room-deletion-notices` | Unacknowledged room deletion notices |
-| POST | `/api/game/room-deletion-notices/{noticeId}/acknowledge` | Acknowledge a notice |
+| POST | `/api/game/daily/session` | Получить или создать сегодняшнюю ежедневную сессию и статистику |
+| GET | `/api/game/daily/stats/{challengeId}` | Текущая статистика задания |
+| GET | `/api/game/sessions/{sessionId}` | Получить сессию текущего пользователя |
+| POST | `/api/game/sessions/{sessionId}/guesses` | Угадать одну букву: `{ "letter": "А" }` |
+| POST | `/api/game/rooms` | Создать комнату: `{ "word": "TITLE" }`; возвращает `roomId` |
+| POST | `/api/game/rooms/{roomId}/join` | Присоединиться к комнате или возобновить игру и получить свою сессию |
+| GET | `/api/game/rooms/{roomId}` | Открыть приглашение: создатель видит статусы гостей; остальные автоматически присоединяются и видят своё игровое состояние |
+| GET | `/api/game/rooms` | Список комнат, к которым пользователь присоединился как гость, для продолжения игры |
+| GET | `/api/game/rooms/created` | Комнаты, созданные пользователем, включая количество гостей и загаданное слово |
+| DELETE | `/api/game/rooms/{roomId}` | Создатель удаляет собственную комнату; администратор может удалить любую |
+| GET | `/api/game/room-deletion-notices` | Неподтверждённые уведомления об удалении комнат |
+| POST | `/api/game/room-deletion-notices/{noticeId}/acknowledge` | Подтвердить прочтение уведомления |
 
-Guess responses contain `session` and optional `dailyStats`. `session` contains `displayWord`, `guessedLetters`, `wrongLetters`, `mistakesCount`, `maxMistakes`, `status`, `dailyChallengeId`, `roomId` and `version`. Status values are `Play`, `Win` and `Fail`.
+Ответы на угадывание содержат `session` и необязательное поле `dailyStats`. Объект `session` содержит `displayWord`, `guessedLetters`, `wrongLetters`, `mistakesCount`, `maxMistakes`, `status`, `dailyChallengeId`, `roomId` и `version`. Возможные значения статуса: `Play`, `Win` и `Fail`.
 
-### Administration
+### Администрирование
 
-All `/api/admin/*` routes require a current, unbanned account with role `Admin`. If an already-authenticated account is banned, the claim-refresh middleware returns HTTP 403 with `isBanned: true` and the ban reason, allowing the frontend to show a dedicated blocked-account screen. The login endpoint also returns HTTP 403 for banned accounts.
+Все маршруты `/api/admin/*` требуют действующую, не заблокированную учётную запись с ролью `Admin`. Если уже авторизованный пользователь будет заблокирован, middleware обновления claims вернёт HTTP 403 с `isBanned: true` и причиной блокировки. Это позволяет фронтенду показать отдельный экран заблокированной учётной записи. Endpoint входа также возвращает HTTP 403 для заблокированных аккаунтов.
 
-| Method | Route | Purpose |
+| Метод | Маршрут | Назначение |
 |---|---|---|
-| POST | `/api/admin/words` | Import CSV as multipart field `file`; CSV header must be exactly `Word`, with one column and one word/phrase per non-empty row (UTF-8, max 10 MiB) |
-| GET | `/api/admin/users?page=1` | Users, fixed page size 10 |
-| GET | `/api/admin/users/{userId}` | User details and created/guest room lists |
-| GET | `/api/admin/rooms?page=1` | Rooms, fixed page size 10 |
-| GET | `/api/admin/rooms/{roomId}` | Room details, creator and guest sessions |
-| PUT | `/api/admin/users/{userId}/role` | Set role: `{ "role": "User" }` or `{ "role": "Admin" }` |
-| PUT | `/api/admin/users/{userId}/ban` | Set ban: `{ "isBanned": true, "reasonForBan": "..." }` |
-| DELETE | `/api/admin/rooms/{roomId}` | Delete any room and create notices |
+| POST | `/api/admin/words` | Импорт CSV через multipart-поле `file`; заголовок CSV должен быть строго `Word`, один столбец, одно слово или фраза в каждой непустой строке (UTF-8, максимум 10 MiB) |
+| GET | `/api/admin/users?page=1` | Список пользователей, фиксированный размер страницы — 10 |
+| GET | `/api/admin/users/{userId}` | Данные пользователя и списки созданных им комнат и комнат, в которых он играет как гость |
+| GET | `/api/admin/rooms?page=1` | Список комнат, фиксированный размер страницы — 10 |
+| GET | `/api/admin/rooms/{roomId}` | Данные комнаты, создатель и игровые сессии гостей |
+| PUT | `/api/admin/users/{userId}/role` | Изменить роль: `{ "role": "User" }` или `{ "role": "Admin" }` |
+| PUT | `/api/admin/users/{userId}/ban` | Установить блокировку: `{ "isBanned": true, "reasonForBan": "..." }` |
+| DELETE | `/api/admin/rooms/{roomId}` | Удалить любую комнату и создать уведомления |
 
-Role is independent from ban state. Existing JWTs are checked against the database on each authenticated request, so role changes and bans take effect without waiting for token expiration.
+Роль и состояние блокировки независимы друг от друга. Существующие JWT проверяются по базе данных при каждом авторизованном запросе, поэтому изменения роли и блокировки начинают действовать без ожидания истечения срока токена.
 
-## Development
+## Разработка
 
-For local `dotnet run`, provide `JwtSettings:Secret` (at least 32 UTF-8 bytes) through .NET User Secrets or environment variables, plus a working PostgreSQL connection string. 
+Для локального запуска через `dotnet run` задайте `JwtSettings:Secret` (не менее 32 байт UTF-8) через .NET User Secrets или переменные окружения, а также рабочую строку подключения PostgreSQL. Настройки Kafka находятся в `appsettings.json`; если Kafka локально не запущена, API всё равно может стартовать, но издатель Outbox будет повторять попытки и записывать ошибки доставки в лог.
 
-OpenAPI is mapped at `/openapi/v1.json` in Development. `/` serves the frontend from `wwwroot` (`index.html`, `styles.css`, and `app.js`). The on-screen keyboard uses the active keyboard layout through the browser Keyboard API when available; otherwise it defaults to the browser UI locale and can be switched manually. Physical key input uses the actual `KeyboardEvent.key` produced by the system layout.
+В режиме Development OpenAPI доступен по адресу `/openapi/v1.json`. Маршрут `/` отдаёт фронтенд из `wwwroot` (`index.html`, `styles.css` и `app.js`). Экранная клавиатура использует активную раскладку через Browser Keyboard API, если он доступен; в противном случае используется локаль интерфейса браузера, которую можно переключить вручную. Для физических нажатий клавиш используется фактическое значение `KeyboardEvent.key`, сформированное системной раскладкой.
 
+## Управление словарём в интерфейсе администратора
 
-## Dictionary management in the admin UI
-
-Open **Модерация → Словарь** and select a `.csv` file. The file must be UTF-8 and contain exactly one column. The first row must be the header `Word`; each following non-empty row contains one word or title. Example:
+Откройте **Модерация → Словарь** и выберите файл `.csv`. Файл должен быть в UTF-8 и содержать ровно один столбец. Первая строка должна содержать заголовок `Word`; каждая следующая непустая строка — одно слово или загаданную фразу. Пример:
 
 ```csv
 Word
@@ -176,8 +174,8 @@ ONE PIECE
 ДОКТОР СТОУН
 ```
 
-CSV fields containing commas or quotes must use standard CSV quoting. Newlines/control characters inside a word are not allowed by the word validation rules. The file size limit is 10 MiB. Imported words are normalized to invariant uppercase. Existing words and duplicates in the same file are skipped; import appends to the dictionary and does not delete existing entries. The API response contains `readCount`, `addedCount` and `skippedCount`.
+Поля CSV, содержащие запятые или кавычки, должны быть оформлены с использованием стандартного экранирования CSV. Переносы строк и управляющие символы внутри слова запрещены правилами проверки. Максимальный размер файла — 10 MiB. Импортированные слова нормализуются в верхний регистр с использованием инвариантных правил. Уже существующие слова и дубликаты внутри одного файла пропускаются; импорт дополняет словарь и не удаляет существующие записи. Ответ API содержит `readCount`, `addedCount` и `skippedCount`.
 
-## Deleting rooms and their custom words
+## Удаление комнат и пользовательских слов
 
-Deleting a room also removes its room sessions and, within the same PostgreSQL transaction, removes its custom `Word` row when no other room, game session or daily challenge references that word. Daily dictionary words (`IsCustomWord = false`) are never removed by room deletion. The API returns `wordDeleted` so the UI can report whether custom-word cleanup completed. An old unlinked session referencing the same word prevents deletion, because the legacy session cannot always be attributed to a specific room safely. No database migration is required for this cleanup; the foreign keys remain `Restrict` to protect shared dictionary/daily-challenge words.
+При удалении комнаты также удаляются её игровые сессии, а в рамках той же транзакции PostgreSQL удаляется связанная пользовательская запись `Word`, если на неё больше не ссылаются другие комнаты, игровые сессии или ежедневные задания. Слова ежедневного словаря (`IsCustomWord = false`) при удалении комнаты никогда не удаляются. API возвращает `wordDeleted`, чтобы интерфейс мог сообщить, было ли удалено также пользовательское слово. Старая сессия, не связанная с комнатой, но ссылающаяся на то же слово, препятствует удалению: такую устаревшую сессию не всегда можно безопасно отнести к конкретной комнате. Для этой очистки миграция базы данных не требуется; внешние ключи остаются с ограничением `Restrict`, защищая общие записи словаря и ежедневных заданий.

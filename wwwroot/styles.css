@@ -214,3 +214,41 @@ hr.dashed { border:0; border-top:1px dashed #cdbd98; margin:17px 0; }
   .game-top h2 { font-size:27px; }
   .icon-btn { width:38px; height:38px; }
 }
+
+/* Admin room-word spoiler control */
+.admin-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.admin-secret-value {
+  overflow-wrap: anywhere;
+}
+.admin-secret-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  padding: 5px;
+  border: 1px solid rgba(43, 82, 119, .35);
+  border-radius: 50%;
+  background: rgba(255,255,255,.55);
+  color: var(--ink);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.admin-secret-toggle:hover { background: rgba(43,82,119,.1); }
+.admin-secret-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.admin-secret-toggle svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
